@@ -824,8 +824,9 @@ async function screenCreate(q) {
           <span class="muted small">seconds</span>
           ${C.cover ? `<button class="btn sm" type="button" id="o-cover-clear">No cover (first frame)</button>` : ""}
         </div><span class="muted small">Without a cover, Instagram uses the first frame. A 9:16 photo works best.</span></div>`;
-    const songOk = hasVideo && C.media.length === 1 && !["carousel", "pin"].includes(C.type) && plats.some((p) => ["instagram", "facebook", "youtube"].includes(p));
-    if (songOk || C.music) h += `<div class="f" id="o-music" style="grid-column:1/-1"></div>`;
+    // The Song section is always there for posts that can have a video, so it's easy to find.
+    const songShow = !["carousel", "pin", "text"].includes(C.type) && plats.some((p) => ["instagram", "facebook", "youtube"].includes(p));
+    if (songShow || C.music) h += `<div class="f" id="o-music" style="grid-column:1/-1"></div>`;
     stopPreview();
     stopIgPreview();
     $("#c-opts").innerHTML = h;
@@ -870,6 +871,10 @@ async function screenCreate(q) {
     const M = C.music;
     const plats = platformsSel();
     const video = C.media.find((m) => m.kind === "video");
+    if (!M && !(video && C.media.length === 1)) {
+      box.innerHTML = `<span>Song</span><div class="muted small">${video ? "A song can be added to a post with one video only." : "Add one video above, then pick a song here: from Instagram's music library, your own song file, or any Instagram song."}</div>`;
+      return;
+    }
     const mode = M?.mode || "";
     const others = [...new Set(plats.filter((p) => p !== "instagram"))].map((p) => PLATFORM[p]?.name || p);
     let h = `<span>Song</span>
