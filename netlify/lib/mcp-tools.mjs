@@ -46,7 +46,7 @@ function postView(p, byId) {
     captions: Object.keys(p.captions || {}).length ? p.captions : undefined,
     title: p.title || undefined,
     media: (p.media || []).map((m) => ({ id: m.id, kind: m.kind, name: m.name })),
-    music: p.music ? (p.music.mode === "app" ? `Song added in the Instagram app by Pratham: ${p.music.name}${p.music.part ? ` (${p.music.part})` : ""}` : `Song mixed into the video${p.music.name ? `: ${p.music.name}` : ""}, from ${p.music.startSec}s`) : undefined,
+    music: p.music ? (p.music.mode === "ig" ? `Instagram library song: ${p.music.name || p.music.audioId}${p.music.artist ? ` – ${p.music.artist}` : ""} (song ${p.music.audioVol}%, video ${p.music.videoVol}%)` : p.music.mode === "app" ? `Song added in the Instagram app by Pratham: ${p.music.name}${p.music.part ? ` (${p.music.part})` : ""}` : `Song mixed into the video${p.music.name ? `: ${p.music.name}` : ""}, from ${p.music.startSec}s`) : undefined,
     needsYourOk: p.status === "needs_ok" || undefined,
     note: p.note || undefined,
   };
@@ -102,9 +102,10 @@ const POST_FIELDS = {
   note: { type: "string", description: "Private note shown in Social HQ." },
   music: {
     type: "object",
-    description: "A song for a one-video post. mode \"mix\" mixes a song file into the video before posting (works on Instagram, Facebook and YouTube) from start_sec; give song_url (MP3/M4A/WAV or a video link, Google Drive/Dropbox ok) or song_media_id. Only use songs Pratham may use (royalty-free or his own): popular film/pop songs mixed into the file can get the reel muted or blocked. mode \"app\" = use a song from Instagram's own library: Instagram can't take those through any app, so at post time Pratham gets a reminder with the video, caption, song name and part to add in the Instagram app (other platforms still post automatically, without the song). mode \"none\" removes the song.",
+    description: "A song for a one-video post. mode \"instagram\" = a song or sound from Instagram's own library (find it with search_instagram_songs), added by Instagram to the Reel automatically; music_volume/voice_volume 0–1 set the song and the video's own sound (default 0.4 and 1); Instagram picks where the song starts, and other platforms in the post get the video without it. mode \"mix\" mixes a song file into the video before posting (works on Instagram, Facebook and YouTube) from start_sec; give song_url (MP3/M4A/WAV or a video link, Google Drive/Dropbox ok) or song_media_id. Only use songs Pratham may use (royalty-free or his own): popular film/pop songs mixed into the file can get the reel muted or blocked. mode \"app\" = use a song from Instagram's own library: Instagram can't take those through any app, so at post time Pratham gets a reminder with the video, caption, song name and part to add in the Instagram app (other platforms still post automatically, without the song). mode \"none\" removes the song.",
     properties: {
-      mode: { type: "string", enum: ["mix", "app", "none"] },
+      mode: { type: "string", enum: ["instagram", "mix", "app", "none"] },
+      audio_id: { type: "string", description: "instagram mode: audio id from search_instagram_songs." },
       song_url: { type: "string", description: "mix: link to the song file." },
       song_media_id: { type: "string", description: "mix: id of a song already in Social HQ (from inbox_files or import_link)." },
       name: { type: "string", description: "Song name (needed for app mode, e.g. 'Kesariya – Arijit Singh')." },
@@ -121,6 +122,10 @@ const POST_FIELDS = {
 async function buildMusic(m) {
   if (m === undefined) return undefined;
   if (!m || m.mode === "none") return null;
+  if (m.mode === "instagram") {
+    const pct = (v, d) => (v === undefined || v === null ? d : Math.round(Math.min(1, Math.max(0, Number(v))) * 100));
+    return { mode: "ig", audioId: clean(m.audio_id, 60), name: m.name, kind: m.type === "original_sound" ? "original_sound" : "music", audioVol: pct(m.music_volume, 40), videoVol: pct(m.voice_volume, 100) };
+  }
   let mediaId = clean(m.song_media_id, 60);
   if (m.mode === "mix" && !mediaId && m.song_url) mediaId = (await importFromLink(String(m.song_url))).id;
   return { mode: m.mode, mediaId, name: m.name, startSec: m.start_sec, part: m.part, musicVol: m.music_volume, voiceVol: m.voice_volume, duck: m.duck, fade: m.fade };
@@ -184,6 +189,12 @@ export const TOOLS = [
     name: "import_link",
     description: "Download a finished photo or video into the Social HQ Inbox from a link: Google Drive share link (sharing 'Anyone with the link'), Dropbox link, or any public https link. Up to 500 MB. Returns the media id for create_post.",
     inputSchema: { type: "object", properties: { url: { type: "string" }, name: { type: "string", description: "File name to show (optional)." }, caption: { type: "string", description: "Caption or note to keep with the file (optional)." } }, required: ["url"] },
+  },
+  {
+    name: "search_instagram_songs",
+    description: "Search Instagram's song library for Reels: licensed songs (type music) or trending original sounds (type original_sound). Without query it returns what's trending. Returns audio ids to use in create_post/update_post music {mode: \"instagram\", audio_id, name}. Only songs Meta lets apps use appear, so not every film song is there; Instagram picks where the song starts.",
+    inputSchema: { type: "object", properties: { account_id: { type: "string", description: "An Instagram account id from list_accounts (its library is searched)." }, query: { type: "string" }, type: { type: "string", enum: ["music", "original_sound"] } }, required: ["account_id"] },
+    annotations: { readOnlyHint: true },
   },
   {
     name: "count_votes",
@@ -315,6 +326,17 @@ export async function callTool(name, args = {}, { req, grant } = {}) {
         upload_page: site ? `${site}/upload.html#k=${key}` : undefined,
         how_to_send_from_a_script: site ? `POST ${site}/api/door/${key}/start {name,size,mime} -> {id,chunks,chunkSize}; PUT ${site}/api/door/${key}/part/{id}/{index} (raw bytes, 3 MB pieces); POST ${site}/api/door/${key}/finish/{id} {caption}. Or POST ${site}/api/door/${key}/link {url, caption}.` : undefined,
       };
+    }
+    case "search_instagram_songs": {
+      const { getAccount, saveAccount } = await import("./accounts.mjs");
+      const { platforms } = await import("./platforms/index.mjs");
+      const a = await getAccount(String(args.account_id || ""));
+      if (a.platform !== "instagram") throw new HttpError(400, "Use an Instagram account id.");
+      const settings = await getSettings();
+      const { account, changed } = await platforms.instagram.ensureToken({ account: a, settings });
+      if (changed) await saveAccount(account);
+      const r = await platforms.instagram.searchAudio({ settings, account, type: args.type || "music", q: args.query || "" });
+      return { songs: r.items.map(({ id, title, artist, kind, durationMs, link }) => ({ audio_id: id, title, artist, type: kind, seconds: Math.round(durationMs / 1000), link })) };
     }
     case "import_link": {
       const m = await importFromLink(String(args.url || ""), { name: args.name });

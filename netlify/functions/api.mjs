@@ -632,6 +632,13 @@ route("POST", "/api/media", async ({ req }) => json(await initUpload(await readJ
 route("PUT", "/api/media/:id/part/:index", async ({ req, params }) => json(await putPart(params.id, params.index, await req.arrayBuffer())));
 route("POST", "/api/media/:id/complete", async ({ params }) => json(await completeUpload(params.id)));
 route("GET", "/api/media/:id", async ({ params }) => json(await mediaMeta(params.id)));
+// Instagram's song library (songs and trending sounds apps may add to Reels).
+route("GET", "/api/music/instagram", async ({ url }) => {
+  const id = url.searchParams.get("account") || "";
+  const { account, settings, p } = await liveAccount(id);
+  if (account.platform !== "instagram" || !p?.searchAudio) throw new HttpError(400, "Pick an Instagram account to search its song library.");
+  return json(await p.searchAudio({ settings, account, type: url.searchParams.get("type") || "music", q: url.searchParams.get("q") || "", after: url.searchParams.get("after") || "" }));
+});
 // Makes the final video with the song mixed in, so it can be played back before scheduling.
 // Posting reuses it if the settings haven't changed since.
 route("POST", "/api/music/mix", async ({ req }) => {

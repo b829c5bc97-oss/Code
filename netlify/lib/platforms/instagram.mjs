@@ -188,6 +188,26 @@ export async function publish({ settings, account, post, ctx }) {
     const parent = await createContainer(settings, account, { media_type: "CAROUSEL", children: children.join(","), caption, ...ai });
     await waitReady(settings, account, parent.id);
     creationId = parent.id;
+  } else if (media[0].kind === "video" && post.music?.mode === "ig" && post.music.audioId) {
+    // A song from Instagram's library: Instagram fetches the video by link and adds the song itself.
+    const url = ctx.videoUrl ? await ctx.videoUrl(media[0].id) : null;
+    if (!url) throw new PlatformError("Could not make a link to the video for Instagram, so the song couldn't be added.");
+    const m = post.music;
+    let c;
+    try {
+      c = await createContainer(settings, account, {
+        media_type: "REELS",
+        video_url: url,
+        caption,
+        share_to_feed: "true",
+        audio_configuration: JSON.stringify({ audio_id: m.audioId, audio_volume: m.audioVol ?? 40, video_volume: m.videoVol ?? 100 }),
+        ...reelExtras(post, ctx),
+      });
+    } catch (e) {
+      throw new PlatformError(`Instagram didn't accept the song "${m.name || m.audioId}": ${e.message}`, { status: e.status, data: e.data, authProblem: e.authProblem });
+    }
+    await waitReady(settings, account, c.id);
+    creationId = c.id;
   } else if (media[0].kind === "video") {
     const c = await mediaContainer(settings, account, media[0], ctx, { media_type: "REELS", caption, share_to_feed: "true", ...reelExtras(post, ctx) });
     await waitReady(settings, account, c.id);
@@ -220,6 +240,26 @@ export async function publish({ settings, account, post, ctx }) {
     }
   }
   return { remoteId: mediaId, url, note: notes.join(" ") };
+}
+
+// Songs and trending sounds from Instagram's library that apps may add to Reels.
+// type: "music" or "original_sound"; without a search word Instagram returns what's trending.
+export async function searchAudio({ settings, account, type = "music", q = "", after = "" }) {
+  const params = { audio_type: type === "original_sound" ? "original_sound" : "music", user_id: account.remoteId, access_token: tokenOf(account) };
+  if (q) params.search_query = String(q).slice(0, 100);
+  if (after) params.after = after;
+  const { data } = await call(`${base(settings)}/ig_audio?${qs(params)}`);
+  const items = (data.data || []).map((a) => ({
+    id: String(a.audio_id || a.id || ""),
+    title: a.title || "Untitled",
+    artist: a.display_artist || (a.ig_username ? `@${a.ig_username}` : ""),
+    kind: params.audio_type,
+    durationMs: Number(a.duration_in_ms) || 0,
+    cover: a.cover_artwork_thumbnail_uri || a.cover_artwork_thumbnail_url || a.profile_picture_url || "",
+    preview: a.download_url || "",
+    link: a.on_platform_audio_preview_link || "",
+  })).filter((a) => a.id);
+  return { items, next: data.paging?.cursors?.after && data.paging?.next ? data.paging.cursors.after : "" };
 }
 
 async function totals(settings, account, metrics, sinceDays) {

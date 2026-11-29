@@ -30,7 +30,7 @@ const num = (v, lo, hi, d) => {
 
 // The song settings saved on a post (or null for no song).
 export function normaliseMusic(m) {
-  if (!m || !["mix", "app"].includes(m.mode)) return null;
+  if (!m || !["mix", "app", "ig"].includes(m.mode)) return null;
   const out = { mode: m.mode, name: clean(m.name, 120), startSec: Math.round(num(m.startSec, 0, 3600, 0) * 10) / 10 };
   // Lengths, only so the editor can draw the song and the part used.
   if (num(m.videoSec, 0, 3600, 0)) out.videoSec = Math.round(num(m.videoSec, 0, 3600, 0) * 10) / 10;
@@ -45,6 +45,16 @@ export function normaliseMusic(m) {
       out.mixedId = clean(m.mixedId, 60);
       out.mixedKey = clean(m.mixedKey, 300);
     }
+  } else if (m.mode === "ig") {
+    // A song or sound from Instagram's own library, attached by Instagram when the Reel is created.
+    out.audioId = clean(m.audioId, 60);
+    out.artist = clean(m.artist, 120);
+    out.kind = m.kind === "original_sound" ? "original_sound" : "music";
+    if (/^https:\/\//.test(String(m.cover || ""))) out.cover = clean(m.cover, 600);
+    if (num(m.durationMs, 0, 36000000, 0)) out.durationMs = Math.round(num(m.durationMs, 0, 36000000, 0));
+    out.audioVol = Math.round(num(m.audioVol, 0, 100, 40));
+    out.videoVol = Math.round(num(m.videoVol, 0, 100, 100));
+    out.startSec = 0;
   } else {
     out.part = clean(m.part, 200);
   }
@@ -64,6 +74,11 @@ export function musicProblems(post, accountsById) {
   const videos = (post.media || []).filter((x) => x.kind === "video");
   if (videos.length !== 1 || post.media.length !== 1) out.push("A song can only be added to a post with exactly one video.");
   if (m.mode === "mix" && !m.mediaId) out.push("Pick the song file to mix in, or choose \"No song\".");
+  if (m.mode === "ig") {
+    if (!post.accountIds.some((id) => accountsById[id]?.platform === "instagram")) out.push("A song from Instagram's library needs an Instagram account in the post.");
+    if (!m.audioId) out.push("Pick a song from Instagram's library, or choose \"No song\".");
+    if (!["reel", "short"].includes(post.type)) out.push("Instagram only adds library songs to Reels. Choose Reel (or Short) as the kind of post.");
+  }
   if (m.mode === "app") {
     if (!post.accountIds.some((id) => accountsById[id]?.platform === "instagram")) out.push("\"Add the song in the Instagram app\" needs an Instagram account in the post.");
     if (!m.name) out.push("Write which song to add in the Instagram app.");

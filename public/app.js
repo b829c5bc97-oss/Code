@@ -584,6 +584,10 @@ function musicKey(videoId, m) {
 function musicForSave(m) {
   if (!m || !m.mode) return null;
   const { mode, mediaId, name, startSec, musicVol, voiceVol, duck, fade, part, mixedId, mixedKey, videoSec, songSec } = m;
+  if (mode === "ig") {
+    const { audioId, artist, cover, durationMs, kind, audioVol, videoVol } = m;
+    return { mode, audioId, name, artist, cover, durationMs, kind, audioVol, videoVol };
+  }
   return mode === "app" ? { mode, name, part, startSec: 0 } : { mode, mediaId, name, startSec: Math.round((Number(startSec) || 0) * 10) / 10, musicVol, voiceVol, duck, fade, mixedId, mixedKey, videoSec, songSec };
 }
 function fmtSec(s) {
@@ -823,6 +827,7 @@ async function screenCreate(q) {
     const songOk = hasVideo && C.media.length === 1 && !["carousel", "pin"].includes(C.type) && plats.some((p) => ["instagram", "facebook", "youtube"].includes(p));
     if (songOk || C.music) h += `<div class="f" id="o-music" style="grid-column:1/-1"></div>`;
     stopPreview();
+    stopIgPreview();
     $("#c-opts").innerHTML = h;
     if ($("#o-music")) renderMusic();
     const tr = $("#o-trial");
@@ -870,10 +875,48 @@ async function screenCreate(q) {
     let h = `<span>Song</span>
       <div class="seg" role="group" aria-label="Song" style="align-self:flex-start">
         <button type="button" data-mmode="" class="${!mode ? "on" : ""}">No song</button>
-        <button type="button" data-mmode="mix" class="${mode === "mix" ? "on" : ""}">Mix a song into the video</button>
-        ${plats.includes("instagram") ? `<button type="button" data-mmode="app" class="${mode === "app" ? "on" : ""}">Use an Instagram song</button>` : ""}
+        ${plats.includes("instagram") ? `<button type="button" data-mmode="ig" class="${mode === "ig" ? "on" : ""}">Instagram music</button>` : ""}
+        <button type="button" data-mmode="mix" class="${mode === "mix" ? "on" : ""}">Mix in a song file</button>
+        ${plats.includes("instagram") ? `<button type="button" data-mmode="app" class="${mode === "app" ? "on" : ""}">Any song (add it in Instagram)</button>` : ""}
       </div>`;
-    if (mode === "mix") {
+    if (mode === "ig") {
+      const vol = (id, label, val, hint) => `<label class="small" style="display:flex;flex-direction:column;gap:4px;flex:1 1 180px;font-weight:600">${label} <span class="muted" id="${id}-t">${hint(val)}</span><input type="range" id="${id}" min="0" max="100" step="5" value="${val}"></label>`;
+      if (M.audioId) {
+        h += `<div class="file-row" style="align-items:center;gap:10px">
+            ${M.cover ? `<img src="${esc(M.cover)}" alt="" style="width:44px;height:44px;border-radius:8px;object-fit:cover">` : `<span style="font-size:26px">🎵</span>`}
+            <div class="stack" style="gap:2px;flex:1;min-width:0"><b style="font-size:14px">${esc(M.name || "Song")}</b><span class="muted small">${esc(M.artist || (M.kind === "original_sound" ? "Original sound" : ""))}${M.durationMs ? ` · ${fmtSec(M.durationMs / 1000)}` : ""}</span></div>
+            ${M._preview ? `<button class="btn sm" type="button" id="ig-play-sel">${M._playingId === "sel" ? "■" : "▶"}</button>` : ""}
+            <button class="btn sm" type="button" id="ig-change">Change</button>
+          </div>
+          <div class="row" style="gap:16px;flex-wrap:wrap">
+            ${vol("ig-avol", "Song volume", M.audioVol ?? 40, (v) => `${v}%`)}
+            ${vol("ig-vvol", "Video's own sound", M.videoVol ?? 100, (v) => (Number(v) ? `${v}%` : "Off (song only)"))}
+          </div>`;
+      }
+      if (!M.audioId || M._browsing) {
+        const results = M._results || [];
+        h += `<div class="row" style="gap:8px;flex-wrap:wrap;align-items:center">
+            <input type="text" enterkeyhint="search" id="ig-q" value="${esc(M._q || "")}" placeholder="Search songs or artists" style="flex:1 1 200px">
+            <div class="seg" role="group" aria-label="Kind">
+              <button type="button" data-igtype="music" class="${(M._type || "music") === "music" ? "on" : ""}">Songs</button>
+              <button type="button" data-igtype="original_sound" class="${M._type === "original_sound" ? "on" : ""}">Trending sounds</button>
+            </div>
+            <button class="btn sm primary" type="button" id="ig-go" ${M._searching ? "disabled" : ""}>${M._searching ? "Searching…" : "Search"}</button>
+          </div>
+          ${M._err ? `<span class="note bad">${esc(M._err)}</span>` : ""}
+          ${!results.length && !M._searching && M._searched ? `<span class="muted small">Nothing found. Try another word.</span>` : ""}
+          <div class="stack" style="gap:6px;max-height:340px;overflow:auto">
+            ${results.map((r, i) => `<div class="file-row" style="align-items:center;gap:10px">
+              ${r.cover ? `<img src="${esc(r.cover)}" alt="" loading="lazy" style="width:40px;height:40px;border-radius:8px;object-fit:cover">` : `<span style="font-size:22px;width:40px;text-align:center">🎵</span>`}
+              <div class="stack" style="gap:2px;flex:1;min-width:0"><b style="font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(r.title)}</b><span class="muted small" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(r.artist || "")}${r.durationMs ? ` · ${fmtSec(r.durationMs / 1000)}` : ""}</span></div>
+              ${r.preview ? `<button class="btn sm" type="button" data-igplay="${i}" aria-label="Listen">${M._playingId === i ? "■" : "▶"}</button>` : r.link ? `<a class="btn sm" href="${esc(r.link)}" target="_blank" rel="noopener">Listen</a>` : ""}
+              <button class="btn sm primary" type="button" data-iguse="${i}">Use</button>
+            </div>`).join("")}
+          </div>
+          ${M._next ? `<div><button class="btn sm" type="button" id="ig-more">More</button></div>` : ""}`;
+      }
+      h += `<span class="muted small">These are the songs Meta lets apps add (Instagram's licensed library), so not every film song is here. Instagram decides where the song starts. To pick the exact part, use "Mix in a song file", or "Any song (add it in Instagram)" for a song that isn't listed.${others.length ? ` ${others.join(" and ")} in this post ${others.length > 1 ? "get" : "gets"} the video without this song.` : ""}</span>`;
+    } else if (mode === "mix") {
       if (!M.mediaId) {
         h += `<div class="row" style="gap:8px;flex-wrap:wrap"><label class="btn sm primary">${M._uploading ? `Uploading ${Math.round((M._progress || 0) * 100)}%…` : "Choose the song"}<input type="file" id="m-file" accept="audio/*,video/*" class="sr" ${M._uploading ? "disabled" : ""}></label>
           <span class="muted small">MP3, M4A or WAV, or a video whose sound you want to use.</span></div>`;
@@ -920,9 +963,12 @@ async function screenCreate(q) {
       // Each way keeps its own settings, so switching back and forth loses nothing.
       C._musicModes = C._musicModes || {};
       if (C.music?.mode) C._musicModes[C.music.mode] = C.music;
-      C.music = !m ? null : C._musicModes[m] || (m === "app" ? { mode: "app", name: "", part: "", startSec: 0 } : { ...MUSIC_DEFAULTS });
+      stopIgPreview();
+      C.music = !m ? null : C._musicModes[m] || (m === "app" ? { mode: "app", name: "", part: "", startSec: 0 } : m === "ig" ? { mode: "ig", audioId: "", name: "", audioVol: 40, videoVol: 100 } : { ...MUSIC_DEFAULTS });
       renderMusic();
+      if (m === "ig" && !C.music.audioId && !C.music._searched) igSearch();
     }));
+    if (mode === "ig") bindIgMusic();
     const f = $("#m-file");
     if (f) f.onchange = async () => {
       const file = f.files[0];
@@ -996,6 +1042,77 @@ async function screenCreate(q) {
     $("#m-fade").onchange = (e) => { M.fade = e.target.checked; stopPreview(); renderMusic(); };
     $("#m-play").onclick = () => (M._playing ? stopPreview(true) : startPreview());
     $("#m-make").onclick = makeFinal;
+  }
+  function igAccount() {
+    return selected().find((a) => a.platform === "instagram");
+  }
+  let igAudio = null;
+  function stopIgPreview() {
+    try { igAudio?.pause(); } catch (_) { /* ignore */ }
+    igAudio = null;
+    if (C.music) C.music._playingId = null;
+  }
+  function igPlay(url, id) {
+    const M = C.music;
+    const again = M._playingId === id;
+    stopIgPreview();
+    if (again || !url) return renderMusic();
+    igAudio = new Audio(url);
+    igAudio.volume = 0.8;
+    igAudio.onended = () => { stopIgPreview(); renderMusic(); };
+    igAudio.play().catch(() => { toast("This preview can't play here. Use the Listen link instead.", true); stopIgPreview(); renderMusic(); });
+    M._playingId = id;
+    renderMusic();
+  }
+  async function igSearch(more) {
+    const M = C.music;
+    const acc = igAccount();
+    if (!M || !acc) return;
+    M._searching = true;
+    M._err = "";
+    renderMusic();
+    try {
+      const qs = new URLSearchParams({ account: acc.id, type: M._type || "music", q: M._q || "" });
+      if (more && M._next) qs.set("after", M._next);
+      const r = await api("GET", `/api/music/instagram?${qs}`);
+      M._results = more ? [...(M._results || []), ...r.items] : r.items;
+      M._next = r.next || "";
+      M._searched = true;
+    } catch (e) {
+      M._err = /permission|not authorized|\(#10\)|\(#200\)/i.test(e.message) ? `Instagram's song library isn't open for this account yet (${e.message}). Reconnecting the account may fix it.` : e.message;
+    } finally {
+      M._searching = false;
+      if (C.music === M) renderMusic();
+    }
+  }
+  function bindIgMusic() {
+    const M = C.music;
+    const q = $("#ig-q");
+    if (q) {
+      q.oninput = () => (M._q = q.value);
+      q.onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); igSearch(); } };
+    }
+    $$("[data-igtype]").forEach((b) => (b.onclick = () => { M._type = b.dataset.igtype; M._results = []; M._next = ""; igSearch(); }));
+    const go = $("#ig-go");
+    if (go) go.onclick = () => igSearch();
+    const more = $("#ig-more");
+    if (more) more.onclick = () => igSearch(true);
+    $$("[data-igplay]").forEach((b) => (b.onclick = () => { const r = M._results[Number(b.dataset.igplay)]; igPlay(r.preview, Number(b.dataset.igplay)); }));
+    $$("[data-iguse]").forEach((b) => (b.onclick = () => {
+      const r = M._results[Number(b.dataset.iguse)];
+      stopIgPreview();
+      Object.assign(M, { audioId: r.id, name: r.title, artist: r.artist, cover: r.cover, durationMs: r.durationMs, kind: r.kind, _preview: r.preview, _browsing: false });
+      if (C.type !== "reel" && C.type !== "short") toast("Instagram adds library songs to Reels only. Pick Reel as the kind of post.", true);
+      renderMusic();
+    }));
+    const sel = $("#ig-play-sel");
+    if (sel) sel.onclick = () => igPlay(M._preview, "sel");
+    const ch = $("#ig-change");
+    if (ch) ch.onclick = () => { M._browsing = !M._browsing; stopIgPreview(); renderMusic(); if (M._browsing && !M._searched) igSearch(); };
+    const av = $("#ig-avol");
+    if (av) av.oninput = () => { M.audioVol = Number(av.value); $("#ig-avol-t").textContent = `${av.value}%`; };
+    const vv = $("#ig-vvol");
+    if (vv) vv.oninput = () => { M.videoVol = Number(vv.value); $("#ig-vvol-t").textContent = Number(vv.value) ? `${vv.value}%` : "Off (song only)"; };
   }
   function drawWave() {
     const M = C.music, cv = $("#m-wave");

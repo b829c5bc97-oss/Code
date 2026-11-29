@@ -1,0 +1,95 @@
+// Songs from Instagram's own library: searching it, and Instagram adding the song when the Reel is created.
+// Run: HQ_LOCAL=1 MASTER_KEY=local-test-master-key-123 node test/ig-music.mjs
+
+import assert from "node:assert/strict";
+import { upsertConnected, getAccount } from "../netlify/lib/accounts.mjs";
+import { createPost, getPost } from "../netlify/lib/posts.mjs";
+import { publishPost } from "../netlify/lib/jobs.mjs";
+import { saveBuffer } from "../netlify/lib/media.mjs";
+import { normaliseMusic, musicProblems } from "../netlify/lib/music.mjs";
+import * as instagram from "../netlify/lib/platforms/instagram.mjs";
+
+// --- settings ---
+const n = normaliseMusic({ mode: "ig", audioId: "17900", name: "Late Night Drive", artist: "Lofi Co", cover: "javascript:alert(1)", audioVol: 140 });
+assert.deepEqual([n.audioId, n.audioVol, n.videoVol, n.cover, n.kind], ["17900", 100, 100, undefined, "music"]);
+assert.equal(normaliseMusic({ mode: "ig", audioId: "1" }).audioVol, 40, "song a bit quieter than the video by default");
+const byId = { ig: { platform: "instagram" }, fb: { platform: "facebook" } };
+const one = [{ id: "v", kind: "video" }];
+assert.match(musicProblems({ type: "reel", music: normaliseMusic({ mode: "ig", audioId: "1" }), media: one, accountIds: ["fb"] }, byId).join(" "), /needs an Instagram account/);
+assert.match(musicProblems({ type: "post", music: normaliseMusic({ mode: "ig", audioId: "1" }), media: one, accountIds: ["ig"] }, byId).join(" "), /Reels/);
+assert.match(musicProblems({ type: "reel", music: normaliseMusic({ mode: "ig" }), media: one, accountIds: ["ig"] }, byId).join(" "), /Pick a song/);
+assert.deepEqual(musicProblems({ type: "reel", music: normaliseMusic({ mode: "ig", audioId: "1" }), media: one, accountIds: ["ig"] }, byId), []);
+console.log("✓ Instagram library song settings are cleaned and checked");
+
+// --- Instagram API calls ---
+await upsertConnected({ platform: "instagram", kind: "ig_business", remoteId: "900", name: "Coinwise", handle: "@coinwise", token: "T" });
+const account = await getAccount("instagram-900");
+const settings = { general: { graphVersion: "v25.0" } };
+let sent = [];
+function mockMeta({ refuseSong = false } = {}) {
+  sent = [];
+  globalThis.fetch = async (url, init = {}) => {
+    const u = String(url);
+    const body = typeof init.body === "string" ? Object.fromEntries(new URLSearchParams(init.body)) : {};
+    sent.push({ url: u, method: init.method || "GET", body });
+    const j = (o, status = 200) => new Response(JSON.stringify(o), { status, headers: { "content-type": "application/json" } });
+    if (u.includes("/ig_audio?")) {
+      return j({ data: [
+        { audio_id: "111", title: "Late Night Drive", display_artist: "Lofi Co", duration_in_ms: 95000, cover_artwork_thumbnail_uri: "https://cdn.test/a.jpg", download_url: "https://cdn.test/a.m4a" },
+        { audio_id: "222", title: "Original audio", ig_username: "dancer", duration_in_ms: 15000, profile_picture_url: "https://cdn.test/p.jpg" },
+      ], paging: { cursors: { after: "NEXT" }, next: "https://graph.test/next" } });
+    }
+    if (u.endsWith("/media") && init.method === "POST") {
+      if (refuseSong && body.audio_configuration) return j({ error: { message: "This audio isn't available in your region", code: 100 } }, 400);
+      return j({ id: "c1" });
+    }
+    if (u.includes("/c1?") && u.includes("fields=status_code")) return j({ status_code: "FINISHED" });
+    if (u.endsWith("/media_publish")) return j({ id: "m1" });
+    if (u.includes("fields=permalink")) return j({ permalink: "https://instagram.com/reel/1" });
+    return j({});
+  };
+}
+
+mockMeta();
+const found = await instagram.searchAudio({ settings, account, type: "music", q: "lofi" });
+assert.equal(found.items.length, 2);
+assert.deepEqual(found.items[0], { id: "111", title: "Late Night Drive", artist: "Lofi Co", kind: "music", durationMs: 95000, cover: "https://cdn.test/a.jpg", preview: "https://cdn.test/a.m4a", link: "" });
+assert.equal(found.items[1].artist, "@dancer");
+assert.equal(found.next, "NEXT");
+const q = new URL(sent[0].url).searchParams;
+assert.deepEqual([q.get("audio_type"), q.get("user_id"), q.get("search_query")], ["music", "900", "lofi"]);
+console.log("✓ searching Instagram's library returns songs with names, artists, covers and previews");
+
+const post = { type: "reel", caption: "DEBT", media: [{ id: "v1", kind: "video" }], music: normaliseMusic({ mode: "ig", audioId: "111", name: "Late Night Drive", audioVol: 30, videoVol: 90 }) };
+const ctx = { publicUrl: (id) => `https://hq.test/m/${id}.jpg`, bytes: async () => Buffer.alloc(10), videoUrl: async (id) => `https://files.test/tmp/${id}.mp4?token=x` };
+mockMeta();
+const res = await instagram.publish({ settings, account, post, ctx });
+assert.equal(res.url, "https://instagram.com/reel/1");
+const create = sent.find((x) => x.url.endsWith("/media") && x.method === "POST");
+assert.equal(create.body.video_url, "https://files.test/tmp/v1.mp4?token=x");
+assert.equal(create.body.media_type, "REELS");
+assert.deepEqual(JSON.parse(create.body.audio_configuration), { audio_id: "111", audio_volume: 30, video_volume: 90 });
+assert.ok(!sent.some((x) => x.url.includes("rupload")), "no file upload: Instagram fetches the video by link");
+console.log("✓ the Reel is created with the chosen song and volumes");
+
+mockMeta({ refuseSong: true });
+await assert.rejects(instagram.publish({ settings, account, post, ctx }), /didn't accept the song "Late Night Drive".*region/);
+console.log("✓ if Instagram refuses the song, the error says so (nothing is posted without it)");
+
+// --- whole post: Instagram gets the song, Facebook gets the plain video ---
+await upsertConnected({ platform: "facebook", kind: "page", remoteId: "901", name: "Coinwise FB", token: "T" });
+const v = await saveBuffer({ name: "reel.mp4", mime: "video/mp4", buf: Buffer.from("VIDEO") });
+const seen = [];
+const fake = (platform) => ({
+  ensureToken: async ({ account }) => ({ account, changed: false }),
+  publish: async ({ post, ctx }) => {
+    seen.push({ platform, music: post.music?.audioId || null, bytes: String(await ctx.bytes(post.media[0].id)) });
+    return { remoteId: "r", url: `https://${platform}.test/1` };
+  },
+});
+let p = await createPost({ accountIds: ["instagram-900", "facebook-901"], type: "reel", caption: "x", media: [{ id: v.id, kind: "video", name: "reel.mp4", mime: "video/mp4" }], music: { mode: "ig", audioId: "111", name: "Late Night Drive" }, scheduledAt: new Date(Date.now() - 60000).toISOString() });
+await publishPost(p.id, "https://hq.test", { platformsOverride: { instagram: fake("instagram"), facebook: fake("facebook") }, mix: async () => { throw new Error("must not mix"); } });
+p = await getPost(p.id);
+assert.deepEqual(seen.map((x) => [x.platform, x.music, x.bytes]), [["instagram", "111", "VIDEO"], ["facebook", "111", "VIDEO"]]);
+assert.equal(p.status, "done");
+console.log("✓ a post with an Instagram library song goes out everywhere, with no file mixing");
