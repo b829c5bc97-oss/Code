@@ -249,7 +249,8 @@ export async function searchAudio({ settings, account, type = "music", q = "", a
   if (q) params.search_query = String(q).slice(0, 100);
   if (after) params.after = after;
   const { data } = await call(`${base(settings)}/ig_audio?${qs(params)}`);
-  const items = (data.data || []).map((a) => ({
+  const list = Array.isArray(data.audio) ? data.audio : Array.isArray(data.data) ? data.data : [];
+  const items = list.map((a) => ({
     id: String(a.audio_id || a.id || ""),
     title: a.title || "Untitled",
     artist: a.display_artist || (a.ig_username ? `@${a.ig_username}` : ""),
@@ -262,7 +263,7 @@ export async function searchAudio({ settings, account, type = "music", q = "", a
   const out = { items, next: data.paging?.cursors?.after && data.paging?.next ? data.paging.cursors.after : "" };
   if (!items.length) {
     // Shape of an empty answer, to tell "nothing found" apart from an answer we don't read yet.
-    const first = Array.isArray(data.data) ? data.data[0] : Array.isArray(data) ? data[0] : null;
+    const first = list[0] || null;
     out.shape = { keys: Object.keys(data || {}).slice(0, 10), firstKeys: first ? Object.keys(first).slice(0, 20) : [] };
   }
   return out;

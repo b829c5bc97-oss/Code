@@ -34,7 +34,7 @@ function mockMeta({ refuseSong = false } = {}) {
     sent.push({ url: u, method: init.method || "GET", body });
     const j = (o, status = 200) => new Response(JSON.stringify(o), { status, headers: { "content-type": "application/json" } });
     if (u.includes("/ig_audio?")) {
-      return j({ data: [
+      return j({ audio: [
         { audio_id: "111", title: "Late Night Drive", display_artist: "Lofi Co", duration_in_ms: 95000, cover_artwork_thumbnail_uri: "https://cdn.test/a.jpg", download_url: "https://cdn.test/a.m4a" },
         { audio_id: "222", title: "Original audio", ig_username: "dancer", duration_in_ms: 15000, profile_picture_url: "https://cdn.test/p.jpg" },
       ], paging: { cursors: { after: "NEXT" }, next: "https://graph.test/next" } });
