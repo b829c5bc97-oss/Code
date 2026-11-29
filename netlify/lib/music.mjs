@@ -164,3 +164,54 @@ export async function mixSong({ video, song, startSec = 0, musicVol = 0.7, voice
     await rm(dir, { recursive: true, force: true }).catch(() => {});
   }
 }
+
+// ---------- Automatic songs (an account can add an Instagram library song to every Reel) ----------
+
+export function normaliseAutoSong(a) {
+  if (!a || typeof a !== "object") return null;
+  const words = String(a.words || "").split(",").map((w) => clean(w, 40).trim()).filter(Boolean).slice(0, 8);
+  return { on: !!a.on, words: words.join(", ") || "christmas", replace: a.replace !== false };
+}
+
+// Picks the best-fitting song for a Reel from Instagram's library, rotating so the same song
+// isn't used again soon. search(word) returns library songs for one search word.
+export async function pickAutoSong({ post, auto, search, recent = [] }) {
+  const words = String(auto?.words || "christmas").split(",").map((w) => w.trim()).filter(Boolean).slice(0, 8);
+  const caption = `${post.caption || ""} ${Object.values(post.captions || {}).join(" ")} ${post.title || ""}`.toLowerCase();
+  const capWords = [...new Set(caption.match(/[a-z]{4,}/g) || [])].filter((w) => !["comment", "link", "with", "your", "this", "that", "from", "have", "will"].includes(w));
+  const pool = new Map();
+  for (const w of words) {
+    let items = [];
+    try {
+      items = await search(w);
+    } catch (_) { continue; }
+    items.forEach((it, rank) => {
+      const c = pool.get(it.id) || { ...it, score: 0 };
+      c.score += 3 + Math.max(0, 25 - rank) / 5; // found by several searches, and near the top of each
+      pool.set(it.id, c);
+    });
+  }
+  if (!pool.size) return null;
+  const themeWords = words.flatMap((w) => w.toLowerCase().split(/\s+/)).filter((w) => w.length >= 3);
+  // Songs often don't say "Christmas" in the name (Jingle Bells, Sleigh Ride), so a few themes bring their own words.
+  const THEMES = {
+    christmas: ["christmas", "xmas", "jingle", "sleigh", "santa", "snow", "winter", "carol", "bells", "noel", "merry", "holly", "deck the", "silent night", "holy night", "reindeer", "rudolph", "frosty", "navidad", "mistletoe", "december", "holiday"],
+    diwali: ["diwali", "deepavali", "diya", "lights", "festival", "lakshmi"],
+    holi: ["holi", "colours", "colors", "rang", "gulal"],
+  };
+  const joined = words.join(" ").toLowerCase();
+  if (/christmas|xmas|holiday|santa|jingle|winter/.test(joined)) themeWords.push(...THEMES.christmas);
+  if (/diwali|deepavali/.test(joined)) themeWords.push(...THEMES.diwali);
+  if (/\bholi\b/.test(joined)) themeWords.push(...THEMES.holi);
+  for (const c of pool.values()) {
+    const t = `${c.title} ${c.artist}`.toLowerCase();
+    if (themeWords.some((w) => t.includes(w))) c.score += 6; // the title itself is on theme
+    for (const w of capWords) if (t.includes(w)) c.score += 3; // matches what the Reel is about
+    if (c.durationMs && c.durationMs < 15000) c.score -= 4; // too short to carry a Reel
+    const i = recent.indexOf(c.id);
+    if (i !== -1) c.score -= 30 - i; // used lately: let others go first
+  }
+  const best = [...pool.values()].sort((a, b) => b.score - a.score)[0];
+  return { mode: "ig", audioId: best.id, name: best.title, artist: best.artist, kind: best.kind || "music", cover: best.cover || "", durationMs: best.durationMs || 0, audioVol: 100, videoVol: auto?.replace === false ? 20 : 0, auto: true };
+}
+

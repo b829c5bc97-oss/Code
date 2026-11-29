@@ -871,13 +871,15 @@ async function screenCreate(q) {
     const M = C.music;
     const plats = platformsSel();
     const video = C.media.find((m) => m.kind === "video");
+    const autoAcc = selected().find((a) => a.platform === "instagram" && a.defaults?.autoSong?.on);
+    const autoHint = autoAcc ? `<div class="note good small">🎵 ${esc(autoAcc.name)} adds a song by itself: if you don't pick one, Social HQ chooses a fitting song (${esc(autoAcc.defaults.autoSong.words || "christmas")}) when it posts.</div>` : "";
     if (!M && !(video && C.media.length === 1)) {
-      box.innerHTML = `<span>Song</span><div class="muted small">${video ? "A song can be added to a post with one video only." : "Add one video above, then pick a song here: from Instagram's music library, your own song file, or any Instagram song."}</div>`;
+      box.innerHTML = `<span>Song</span>${autoHint}<div class="muted small">${video ? "A song can be added to a post with one video only." : "Add one video above, then pick a song here: from Instagram's music library, your own song file, or any Instagram song."}</div>`;
       return;
     }
     const mode = M?.mode || "";
     const others = [...new Set(plats.filter((p) => p !== "instagram"))].map((p) => PLATFORM[p]?.name || p);
-    let h = `<span>Song</span>
+    let h = `<span>Song</span>${!mode ? autoHint : ""}
       <div class="seg" role="group" aria-label="Song" style="align-self:flex-start">
         <button type="button" data-mmode="" class="${!mode ? "on" : ""}">No song</button>
         ${plats.includes("instagram") ? `<button type="button" data-mmode="ig" class="${mode === "ig" ? "on" : ""}">Instagram music</button>` : ""}
@@ -1548,10 +1550,16 @@ async function screenAccounts(q) {
           <label class="f" style="flex:0 1 130px">Posts a week target<input type="number" min="0" max="21" data-cad="${esc(a.id)}" value="${a.cadence || 0}"></label>
           ${a.platform === "pinterest" ? `<label class="f" style="flex:1 1 160px">Default board<select data-board="${esc(a.id)}">${(a.meta.boards || []).map((b) => `<option value="${esc(b.id)}" ${b.id === a.meta.defaultBoardId ? "selected" : ""}>${esc(b.name)}</option>`).join("") || '<option value="">No boards</option>'}</select></label>` : ""}
         </div>
-        ${a.platform !== "manual" ? `<details class="acc-defaults"><summary class="small" style="font-weight:600;cursor:pointer">Every post on this account${a.defaults?.captionEnding || a.defaults?.aiLabel || a.defaults?.trial ? " · set" : ""}</summary>
+        ${a.platform !== "manual" ? `<details class="acc-defaults"><summary class="small" style="font-weight:600;cursor:pointer">Every post on this account${a.defaults?.captionEnding || a.defaults?.aiLabel || a.defaults?.trial || a.defaults?.autoSong?.on ? " · set" : ""}</summary>
           <div class="stack" style="gap:8px;margin-top:8px">
             <label class="f">Caption ending — added to the end of every caption (hashtags, "Follow @…")<textarea rows="3" data-ending="${esc(a.id)}" placeholder="e.g. Follow @liftlinemachines for more 🏗️&#10;#electricforklift #godown #warehouse">${esc(a.defaults?.captionEnding || "")}</textarea></label>
             ${["instagram", "youtube"].includes(a.platform) ? `<label class="check"><input type="checkbox" data-ailabel="${esc(a.id)}" ${a.defaults?.aiLabel ? "checked" : ""}> Always add the AI label (our videos use AI voices)</label>` : ""}
+            ${a.platform === "instagram" ? `<label class="check"><input type="checkbox" data-autosong="${esc(a.id)}" ${a.defaults?.autoSong?.on ? "checked" : ""}> Add a song to every Reel automatically (from Instagram's music library)</label>
+              <div class="stack" style="gap:6px;padding-left:28px;${a.defaults?.autoSong?.on ? "" : "display:none"}" data-autosong-box="${esc(a.id)}">
+                <label class="f">Songs to look for (words, separated by commas)<input type="text" data-autosong-words="${esc(a.id)}" value="${esc(a.defaults?.autoSong?.words || "christmas")}" placeholder="e.g. christmas, jingle bells, sleigh ride"></label>
+                <label class="check"><input type="checkbox" data-autosong-replace="${esc(a.id)}" ${a.defaults?.autoSong?.replace === false ? "" : "checked"}> The song replaces the video's own sound</label>
+                <span class="muted small">Social HQ picks the best-fitting song for each Reel when it posts, and doesn't repeat the same song soon. Instagram decides which part of the song plays. Reels where you pick a song yourself keep your song.</span>
+              </div>` : ""}
             ${a.platform === "instagram" ? `<label class="f">Reels on this account<select data-trial="${esc(a.id)}"><option value="" ${!a.defaults?.trial ? "selected" : ""}>Normal Reels</option><option value="manual" ${a.defaults?.trial === "manual" ? "selected" : ""}>Trial Reels — non-followers first, I decide</option><option value="auto" ${a.defaults?.trial === "auto" ? "selected" : ""}>Trial Reels — share to followers automatically if they do well</option></select></label>` : ""}
           </div></details>` : ""}
         <div class="row" style="gap:8px">${a.platform !== "manual" ? `<a class="btn sm primary" href="#/account?id=${encodeURIComponent(a.id)}">Open account · posts &amp; insights</a><a class="btn sm" href="/api/oauth/${a.platform}/start">Reconnect</a>` : ""}${a.platform === "pinterest" ? `<button class="btn sm" data-refresh="${esc(a.id)}" type="button">Refresh boards</button>` : ""}<button class="btn sm danger" data-del="${esc(a.id)}" data-name="${esc(a.name)}" type="button">Remove</button></div>
@@ -1580,6 +1588,14 @@ async function screenAccounts(q) {
   $$("[data-cad]").forEach((i) => (i.onchange = async () => { await api("PATCH", `/api/accounts/${i.dataset.cad}`, { cadence: i.value }); toast("Saved"); }));
   $$("[data-ending]").forEach((i) => (i.onchange = async () => { await api("PATCH", `/api/accounts/${i.dataset.ending}`, { defaults: { captionEnding: i.value } }); toast("Caption ending saved"); state.accounts = null; }));
   $$("[data-ailabel]").forEach((i) => (i.onchange = async () => { await api("PATCH", `/api/accounts/${i.dataset.ailabel}`, { defaults: { aiLabel: i.checked } }); toast("Saved"); state.accounts = null; }));
+  const saveAuto = async (id, patch, msg) => { await api("PATCH", `/api/accounts/${id}`, { defaults: { autoSong: patch } }); toast(msg); state.accounts = null; };
+  $$("[data-autosong]").forEach((i) => (i.onchange = async () => {
+    const box = $(`[data-autosong-box="${i.dataset.autosong}"]`);
+    if (box) box.style.display = i.checked ? "" : "none";
+    await saveAuto(i.dataset.autosong, { on: i.checked }, i.checked ? "Songs will be added to every Reel automatically" : "Automatic songs off");
+  }));
+  $$("[data-autosong-words]").forEach((i) => (i.onchange = () => saveAuto(i.dataset.autosongWords, { words: i.value }, "Saved")));
+  $$("[data-autosong-replace]").forEach((i) => (i.onchange = () => saveAuto(i.dataset.autosongReplace, { replace: i.checked }, "Saved")));
   $$("[data-trial]").forEach((i) => (i.onchange = async () => { await api("PATCH", `/api/accounts/${i.dataset.trial}`, { defaults: { trial: i.value } }); toast("Saved"); state.accounts = null; }));
   $$("select[data-board]").forEach((s) => (s.onchange = async () => { await api("PATCH", `/api/accounts/${s.dataset.board}`, { boardId: s.value }); toast("Saved"); }));
   $$("[data-refresh]").forEach((b) => (b.onclick = async () => { try { await api("POST", `/api/accounts/${b.dataset.refresh}/boards`); toast("Boards refreshed"); render(); } catch (e) { toast(e.message, true); } }));

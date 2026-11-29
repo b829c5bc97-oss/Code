@@ -7,7 +7,7 @@ export const TRIAL_REFUSED_NOTE = "Posted as a normal Reel: Instagram says this 
 import { getAccount, saveAccount, listAccounts } from "./accounts.mjs";
 import { getSettings } from "./settings.mjs";
 import { readAll, deleteMedia, publicVideoLink } from "./media.mjs";
-import { mixSong, mixKey } from "./music.mjs";
+import { mixSong, mixKey, pickAutoSong } from "./music.mjs";
 import { platforms } from "./platforms/index.mjs";
 import { sendReminder } from "./notify.mjs";
 import { explain, alertPostFailed, alertPostRetrying, sendAlert } from "./alerts.mjs";
@@ -113,10 +113,36 @@ export async function publishPost(postId, siteUrl, { platformsOverride, mix } = 
       if (songError) throw new Error(songError);
       const { account: fresh, changed } = await p.ensureToken({ account, settings });
       if (changed) await saveAccount(fresh);
-      const shaped = forAccount(post, fresh);
+      let shaped = forAccount(post, fresh);
+      let songNote = "";
+      const auto = fresh.defaults?.autoSong;
+      const oneVideo = (shaped.media || []).length === 1 && shaped.media[0].kind === "video";
+      if (account.platform === "instagram" && auto?.on && !shaped.music && oneVideo && ["reel", "short"].includes(shaped.type) && p.searchAudio) {
+        // This account adds a song from Instagram's library to every Reel by itself.
+        try {
+          const usedKey = `autosong/${fresh.id}`;
+          const recent = (await getJSON(usedKey))?.recent || [];
+          const song = await pickAutoSong({ post: shaped, auto, recent, search: async (w) => (await p.searchAudio({ settings, account: fresh, type: "music", q: w })).items });
+          if (song) {
+            shaped = { ...shaped, music: song };
+            songNote = `Song picked automatically: ${song.name}${song.artist ? ` – ${song.artist}` : ""}.`;
+            await setJSON(usedKey, { recent: [song.audioId, ...recent.filter((x) => x !== song.audioId)].slice(0, 12) });
+          }
+        } catch (e) {
+          songNote = `No song added (${errMessage(e)}).`;
+        }
+      }
       let res;
       try {
-        res = await p.publish({ settings, account: fresh, post: shaped, ctx });
+        try {
+          res = await p.publish({ settings, account: fresh, post: shaped, ctx });
+        } catch (e) {
+          // An automatic song must never stop the post: send it without the song instead.
+          if (!(shaped.music?.auto && /didn't accept the song|could not make a link/i.test(errMessage(e)))) throw e;
+          songNote = `Posted without a song: ${errMessage(e)}`;
+          shaped = { ...shaped, music: null };
+          res = await p.publish({ settings, account: fresh, post: shaped, ctx });
+        }
       } catch (e) {
         // Instagram refuses Trial Reels on smaller accounts. Never lose the post over it:
         // send it as a normal Reel straight away and stop asking for trials on that account.
@@ -126,6 +152,7 @@ export async function publishPost(postId, siteUrl, { platformsOverride, mix } = 
         fresh.defaults = { ...(fresh.defaults || {}), trial: "", trialRefusedAt: new Date().toISOString() };
         await saveAccount(fresh);
       }
+      if (songNote) res = { ...res, note: [songNote, res.note].filter(Boolean).join(" ") };
       post.targets[accId] = { status: "posted", remoteId: res.remoteId || "", url: res.url || "", note: res.note || "", at: new Date().toISOString() };
       if (fresh.status !== "ok" && fresh.status !== "reminder") {
         fresh.status = "ok";

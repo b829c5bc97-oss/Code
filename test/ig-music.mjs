@@ -93,3 +93,53 @@ p = await getPost(p.id);
 assert.deepEqual(seen.map((x) => [x.platform, x.music, x.bytes]), [["instagram", "111", "VIDEO"], ["facebook", "111", "VIDEO"]]);
 assert.equal(p.status, "done");
 console.log("✓ a post with an Instagram library song goes out everywhere, with no file mixing");
+
+// --- automatic songs for an account (DeskCrew) ---
+const { pickAutoSong, normaliseAutoSong } = await import("../netlify/lib/music.mjs");
+const { updateAccount } = await import("../netlify/lib/accounts.mjs");
+assert.deepEqual(normaliseAutoSong({ on: 1, words: " christmas ,  jingle bells,," }), { on: true, words: "christmas, jingle bells", replace: true });
+const library = {
+  christmas: [{ id: "a1", title: "Happy Days", artist: "X", durationMs: 140000 }, { id: "a2", title: "Jingle Bells Swing", artist: "Giulio", durationMs: 155000 }, { id: "a3", title: "Sleigh Ride", artist: "Sam", durationMs: 176000 }],
+  "sleigh ride": [{ id: "a3", title: "Sleigh Ride", artist: "Sam", durationMs: 176000 }, { id: "a4", title: "Winter's Spell", artist: "GG", durationMs: 9000 }],
+};
+const search = async (w) => library[w] || [];
+let s1 = await pickAutoSong({ post: { caption: "Santa's sleigh is on your Mac" }, auto: { words: "christmas, sleigh ride" }, search });
+assert.equal(s1.audioId, "a3", "on theme, found twice, and matches the caption");
+assert.deepEqual([s1.audioVol, s1.videoVol, s1.auto], [100, 0, true], "song replaces the video's sound");
+let s2 = await pickAutoSong({ post: { caption: "Santa's sleigh is on your Mac" }, auto: { words: "christmas, sleigh ride" }, search, recent: ["a3"] });
+assert.notEqual(s2.audioId, "a3", "a song used lately waits its turn");
+assert.equal((await pickAutoSong({ post: {}, auto: { words: "christmas", replace: false }, search })).videoVol, 20);
+console.log("✓ automatic songs pick the best-fitting Christmas song and rotate");
+
+await upsertConnected({ platform: "instagram", kind: "ig_business", remoteId: "950", name: "DeskCrew", handle: "@deskcrew_", token: "T" });
+await updateAccount("instagram-950", { defaults: { autoSong: { on: true, words: "christmas, sleigh ride" } } });
+const used = [];
+let refuse = false;
+const igFake = {
+  ensureToken: async ({ account }) => ({ account, changed: false }),
+  searchAudio: async ({ q }) => ({ items: library[q] || [] }),
+  publish: async ({ post }) => {
+    if (refuse && post.music) throw new Error(`Instagram didn't accept the song "${post.music.name}": not available`);
+    used.push(post.music ? `${post.music.audioId}@${post.music.videoVol}` : "none");
+    return { remoteId: "r", url: "https://instagram.test/1" };
+  },
+};
+const past = () => new Date(Date.now() - 60000).toISOString();
+async function deskPost(extra = {}) {
+  const vid = await saveBuffer({ name: "r.mp4", mime: "video/mp4", buf: Buffer.from("V") });
+  const p = await createPost({ accountIds: ["instagram-950"], type: "reel", caption: "The sleigh arrives tonight", media: [{ id: vid.id, kind: "video", name: "r.mp4", mime: "video/mp4" }], scheduledAt: past(), ...extra });
+  await publishPost(p.id, "https://hq.test", { platformsOverride: { instagram: igFake } });
+  return getPost(p.id);
+}
+let d1 = await deskPost();
+let d2 = await deskPost();
+assert.deepEqual(used, ["a3@0", "a2@0"], "each Reel gets a song, the next one a different song");
+assert.match(d1.targets["instagram-950"].note, /Song picked automatically: Sleigh Ride – Sam/);
+await deskPost({ music: { mode: "ig", audioId: "mine", name: "My pick" } });
+assert.equal(used[2], "mine@100", "a song picked by hand is kept");
+refuse = true;
+const d4 = await deskPost();
+assert.equal(used[3], "none");
+assert.equal(d4.targets["instagram-950"].status, "posted");
+assert.match(d4.targets["instagram-950"].note, /Posted without a song/);
+console.log("✓ DeskCrew Reels get a song by themselves; a hand-picked song wins; a refused song never blocks the post");

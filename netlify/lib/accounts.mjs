@@ -1,6 +1,7 @@
 // Connected accounts. One record per Instagram account, Facebook Page, LinkedIn profile/page,
 // YouTube channel, Pinterest account, or reminder-only personal profile.
 
+import { normaliseAutoSong } from "./music.mjs";
 import { getJSON, setJSON, del, listKeys, getMany } from "./store.mjs";
 import { encrypt, decrypt, randomId } from "./crypto.mjs";
 import { HttpError, clean } from "./util.mjs";
@@ -102,6 +103,7 @@ export async function updateAccount(id, patch) {
     if (patch.defaults.captionEnding !== undefined) d.captionEnding = clean(patch.defaults.captionEnding, 1500);
     if (patch.defaults.aiLabel !== undefined) d.aiLabel = !!patch.defaults.aiLabel;
     if (patch.defaults.trial !== undefined) d.trial = ["manual", "auto"].includes(patch.defaults.trial) ? patch.defaults.trial : "";
+    if (patch.defaults.autoSong !== undefined) d.autoSong = normaliseAutoSong({ ...(d.autoSong || {}), ...(patch.defaults.autoSong || {}) });
     a.defaults = d;
   }
   return await saveAccount(a);

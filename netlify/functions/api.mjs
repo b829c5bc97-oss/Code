@@ -639,6 +639,23 @@ route("GET", "/api/music/instagram", async ({ url }) => {
   if (account.platform !== "instagram" || !p?.searchAudio) throw new HttpError(400, "Pick an Instagram account to search its song library.");
   return json(await p.searchAudio({ settings, account, type: url.searchParams.get("type") || "music", q: url.searchParams.get("q") || "", after: url.searchParams.get("after") || "" }));
 });
+// Picks the song an account with automatic songs would use for this post, and checks with
+// Instagram (without posting) that the Reel can be made with it.
+route("POST", "/api/music/instagram/check", async ({ req, context }) => {
+  const body = await readJSON(req);
+  const { account, settings, p } = await liveAccount(String(body.account || ""));
+  if (account.platform !== "instagram") throw new HttpError(400, "Use an Instagram account.");
+  const video = await mediaMeta(String(body.videoId || ""));
+  let music = body.audioId ? { audioId: String(body.audioId), audioVol: 100, videoVol: 0 } : null;
+  if (!music) {
+    const { pickAutoSong } = await import("../lib/music.mjs");
+    music = await pickAutoSong({ post: { caption: String(body.caption || "") }, auto: account.defaults?.autoSong || { words: "christmas" }, search: async (w) => (await p.searchAudio({ settings, account, type: "music", q: w })).items });
+    if (!music) throw new HttpError(400, "No song found for this account's search words.");
+  }
+  const { makeCtx } = await import("../lib/jobs.mjs");
+  const r = await p.checkSong({ settings, account, ctx: makeCtx(siteUrl(req, context)), videoId: video.id, music });
+  return json({ ...r, song: { id: music.audioId, name: music.name, artist: music.artist } });
+});
 // Makes the final video with the song mixed in, so it can be played back before scheduling.
 // Posting reuses it if the settings haven't changed since.
 route("POST", "/api/music/mix", async ({ req }) => {

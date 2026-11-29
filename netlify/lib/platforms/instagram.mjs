@@ -242,6 +242,21 @@ export async function publish({ settings, account, post, ctx }) {
   return { remoteId: mediaId, url, note: notes.join(" ") };
 }
 
+// Checks that Instagram will make a Reel from this video with this song, without posting it
+// (the unpublished draft simply expires on Instagram's side).
+export async function checkSong({ settings, account, ctx, videoId, music }) {
+  const url = await ctx.videoUrl(videoId);
+  if (!url) throw new PlatformError("Could not make a link to the video for Instagram.");
+  const c = await createContainer(settings, account, {
+    media_type: "REELS",
+    video_url: url,
+    share_to_feed: "true",
+    audio_configuration: JSON.stringify({ audio_id: music.audioId, audio_volume: music.audioVol ?? 100, video_volume: music.videoVol ?? 0 }),
+  });
+  await waitReady(settings, account, c.id);
+  return { ok: true, draftId: c.id };
+}
+
 // Songs and trending sounds from Instagram's library that apps may add to Reels.
 // type: "music" or "original_sound"; without a search word Instagram returns what's trending.
 export async function searchAudio({ settings, account, type = "music", q = "", after = "" }) {
