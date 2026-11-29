@@ -259,7 +259,13 @@ export async function searchAudio({ settings, account, type = "music", q = "", a
     preview: a.download_url || "",
     link: a.on_platform_audio_preview_link || "",
   })).filter((a) => a.id);
-  return { items, next: data.paging?.cursors?.after && data.paging?.next ? data.paging.cursors.after : "" };
+  const out = { items, next: data.paging?.cursors?.after && data.paging?.next ? data.paging.cursors.after : "" };
+  if (!items.length) {
+    // Shape of an empty answer, to tell "nothing found" apart from an answer we don't read yet.
+    const first = Array.isArray(data.data) ? data.data[0] : Array.isArray(data) ? data[0] : null;
+    out.shape = { keys: Object.keys(data || {}).slice(0, 10), firstKeys: first ? Object.keys(first).slice(0, 20) : [] };
+  }
+  return out;
 }
 
 async function totals(settings, account, metrics, sinceDays) {
