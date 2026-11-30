@@ -58,7 +58,12 @@ function turnList() {
   return [{ urls: t.urls.split(',').map(s => s.trim()).filter(Boolean), username: t.username, credential: t.credential }];
 }
 
-/* ------------------------------------------------------------------ signalling (auto-reconnect) */
+/* ------------------------------------------------------------------ signalling (auto-reconnect)
+   The public server only relays PeerJS-shaped messages, so ours ride inside a CANDIDATE message. */
+const SIG_CAND = { candidate: 'candidate:1 1 udp 2122260223 10.0.0.1 5000 typ host', sdpMid: '0', sdpMLineIndex: 0 };
+function wrapSig(type, dst, payload) { return { type: 'CANDIDATE', dst, payload: { type: 'data', connectionId: 'dc_linkdesk', candidate: SIG_CAND, ld: { t: type, p: payload } } }; }
+function unwrapSig(m) { const ld = m && m.payload && m.payload.ld; return ld ? { type: ld.t, src: m.src, dst: m.dst, payload: ld.p } : m; }
+
 class HostSig {
   constructor(id, token, h) { this.id = id; this.token = token; this.h = h; this.attempt = 0; this.closed = false; this.open = false; }
   connect() {
@@ -70,7 +75,7 @@ class HostSig {
       let m; try { m = JSON.parse(e.data); } catch (_) { return; }
       if (m.type === 'OPEN') { this.attempt = 0; this.open = true; this.h.onOpen(); }
       else if (m.type === 'ID-TAKEN') { try { ws.close(); } catch (_) {} }
-      else if (['OFFER', 'ANSWER', 'CANDIDATE', 'LEAVE', 'EXPIRE'].includes(m.type)) this.h.onMsg(m);
+      else if (['OFFER', 'ANSWER', 'CANDIDATE', 'LEAVE', 'EXPIRE'].includes(m.type)) this.h.onMsg(unwrapSig(m));
     };
     ws.onerror = () => {};
     ws.onclose = () => {
@@ -82,7 +87,7 @@ class HostSig {
     this.hb = setInterval(() => { if (ws.readyState === 1) ws.send('{"type":"HEARTBEAT"}'); }, 5000);
   }
   kick() { if (!this.open) { this.attempt = 0; this.connect(); } }
-  send(type, dst, payload) { if (this.ws && this.ws.readyState === 1) this.ws.send(JSON.stringify({ type, dst, payload })); }
+  send(type, dst, payload) { if (this.ws && this.ws.readyState === 1) this.ws.send(JSON.stringify(wrapSig(type, dst, payload))); }
 }
 
 /* ------------------------------------------------------------------ status UI */

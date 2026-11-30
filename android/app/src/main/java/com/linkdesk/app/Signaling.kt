@@ -70,8 +70,12 @@ class Signaling(
             "OPEN" -> { attempt = 0; isOpen = true; listener.onSignalOpen() }
             "ID-TAKEN" -> { Log.w(TAG, "ID taken, retrying"); ws?.cancel(); dropped("id-taken") }
             "ERROR", "INVALID-KEY" -> Log.w(TAG, "signalling error: $text")
-            "OFFER", "ANSWER", "CANDIDATE", "LEAVE", "EXPIRE" ->
-                listener.onSignal(type, m.optString("src"), m.optJSONObject("payload") ?: JSONObject())
+            "OFFER", "ANSWER", "CANDIDATE", "LEAVE", "EXPIRE" -> {
+                val payload = m.optJSONObject("payload") ?: JSONObject()
+                val ld = payload.optJSONObject("ld")
+                if (ld != null) listener.onSignal(ld.optString("t"), m.optString("src"), ld.optJSONObject("p") ?: JSONObject())
+                else listener.onSignal(type, m.optString("src"), payload)
+            }
         }
     }
 
@@ -86,8 +90,18 @@ class Signaling(
         main.postDelayed({ connect() }, delay)
     }
 
+    /**
+     * The public server only relays messages shaped like PeerJS's own, so every LinkDesk
+     * message travels inside a PeerJS-style CANDIDATE message, in the extra field "ld".
+     */
     fun send(type: String, dst: String, payload: JSONObject) {
-        val ok = ws?.send(JSONObject().put("type", type).put("dst", dst).put("payload", payload).toString()) ?: false
+        val cand = JSONObject()
+            .put("candidate", "candidate:1 1 udp 2122260223 10.0.0.1 5000 typ host")
+            .put("sdpMid", "0").put("sdpMLineIndex", 0)
+        val wrapped = JSONObject()
+            .put("type", "data").put("connectionId", "dc_linkdesk").put("candidate", cand)
+            .put("ld", JSONObject().put("t", type).put("p", payload))
+        val ok = ws?.send(JSONObject().put("type", "CANDIDATE").put("dst", dst).put("payload", wrapped).toString()) ?: false
         if (!ok) Log.w(TAG, "signal send failed ($type)")
     }
 

@@ -237,7 +237,12 @@ function sha256(str) {
   return h.map(x => (x >>> 0).toString(16).padStart(8, '0')).join('');
 }
 
-/* ---------- signalling (PeerJS server protocol, used as a plain relay) ---------- */
+/* ---------- signalling (PeerJS server protocol, used as a plain relay) ----------
+   The public server only relays messages shaped like PeerJS's own, so every LinkDesk
+   message travels inside a PeerJS-style CANDIDATE message, in the extra field "ld". */
+const SIG_CAND = { candidate: 'candidate:1 1 udp 2122260223 10.0.0.1 5000 typ host', sdpMid: '0', sdpMLineIndex: 0 };
+function wrapSig(type, dst, payload) { return { type: 'CANDIDATE', dst, payload: { type: 'data', connectionId: 'dc_linkdesk', candidate: SIG_CAND, ld: { t: type, p: payload } } }; }
+function unwrapSig(m) { const ld = m && m.payload && m.payload.ld; return ld ? { type: ld.t, src: m.src, dst: m.dst, payload: ld.p } : m; }
 class Sig {
   constructor(id, onMsg, onClose) { this.id = id; this.onMsg = onMsg; this.onClose = onClose; this.q = []; this.open = false; }
   connect() {
@@ -252,7 +257,7 @@ class Sig {
         let m; try { m = JSON.parse(e.data); } catch (_) { return; }
         if (m.type === 'OPEN') { this.open = true; settled = true; clearTimeout(timer); this.q.splice(0).forEach(x => ws.send(x)); resolve(); }
         else if (m.type === 'ID-TAKEN' || m.type === 'INVALID-KEY' || m.type === 'ERROR') { clearTimeout(timer); fail(m.type); }
-        else this.onMsg(m);
+        else this.onMsg(unwrapSig(m));
       };
       ws.onerror = () => fail('network');
       ws.onclose = () => { clearTimeout(timer); clearInterval(this.hb); this.open = false; fail('closed'); if (this.onClose) this.onClose(); };
@@ -260,7 +265,7 @@ class Sig {
     });
   }
   raw(obj) { const s = JSON.stringify(obj); if (this.open && this.ws.readyState === 1) this.ws.send(s); else this.q.push(s); }
-  send(type, dst, payload) { this.raw({ type, dst, payload }); }
+  send(type, dst, payload) { this.raw(wrapSig(type, dst, payload)); }
   close() { this.onClose = null; clearInterval(this.hb); try { this.ws.close(); } catch (e) {} }
 }
 

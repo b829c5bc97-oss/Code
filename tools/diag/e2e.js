@@ -16,6 +16,8 @@ function check(name, ok, extra = '') { results.push([name, !!ok]); console.log((
 async function waitFor(fn, ms = 8000) { const t = Date.now(); while (Date.now() - t < ms) { try { if (fn()) return true; } catch (e) {} await sleep(50); } return false; }
 
 const registry = { pcs: [] };
+const BIG_SDP = 'v=0\r\no=- 4611731400430051336 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=group:BUNDLE 0 1\r\n' +
+  Array.from({ length: 70 }, (_, i) => `a=rtpmap:${96 + (i % 30)} H264/90000\r\na=fmtp:${96 + (i % 30)} level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f\r\n`).join('');
 function fakeWebRTC(win, side, log) {
   class FakeDC {
     constructor(label) { this.label = label; this.readyState = 'connecting'; this.bufferedAmount = 0; this.bufferedAmountLowThreshold = 0; this.binaryType = 'blob'; this.peer = null; this.l = {}; }
@@ -34,7 +36,7 @@ function fakeWebRTC(win, side, log) {
     constructor(cfg) { this.cfg = cfg; this.side = side; this.connectionState = 'new'; this.channels = []; registry.pcs.push(this); log('pc ice=' + JSON.stringify(cfg.iceServers.map(s => s.urls))); }
     addTrack() { return { getParameters() { return { encodings: [{}] }; }, async setParameters() {} }; }
     createDataChannel(label) { const dc = new FakeDC(label); this.channels.push(dc); return dc; }
-    async createOffer() { return { type: 'offer', sdp: 'fake-offer' }; }
+    async createOffer() { return { type: 'offer', sdp: BIG_SDP }; }
     async createAnswer() { return { type: 'answer', sdp: 'fake-answer' }; }
     async setLocalDescription(d) {
       this.localDescription = d;
