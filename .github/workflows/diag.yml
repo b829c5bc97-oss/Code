@@ -1,0 +1,29 @@
+name: Diagnose connection server
+on:
+  push:
+    branches: [linkdesk]
+    paths: ['tools/diag/**', '.github/workflows/diag.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+env:
+  GH_TOKEN: ${{ github.token }}
+jobs:
+  diag:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Run checks against 0.peerjs.com
+        run: |
+          cd tools/diag
+          npm install --no-audit --no-fund ws@8 jsdom@25 peer@1 >/dev/null 2>&1
+          { echo "===== RAW ====="; timeout 60 node diag.js; echo; echo "===== FULL APP FLOW vs 0.peerjs.com ====="; REAL=1 timeout 90 node e2e.js; } > ../../diag.log 2>&1 || true
+          cat ../../diag.log
+      - name: Share result
+        if: always()
+        run: |
+          gh release view logs-diag -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || gh release create logs-diag -R "$GITHUB_REPOSITORY" --prerelease --title "Diagnostics" --notes "x"
+          gh release edit logs-diag -R "$GITHUB_REPOSITORY" --notes-file diag.log
