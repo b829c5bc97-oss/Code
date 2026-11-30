@@ -133,7 +133,7 @@ export async function publishPost(postId, siteUrl, { platformsOverride, mix } = 
               await saveAccount(fresh);
             }
             const from = song.kind === "original_sound" ? `trending sound${song.artist ? ` from ${song.artist}` : ""}` : song.artist;
-            const songNote = `Song added automatically: ${song.name}${from ? ` (${from})` : ""}${song.otherVersion ? `, another version of ${music.name}` : song.asked && song.asked !== music.name ? `, the backup song` : ""}.`;
+            const songNote = `Song added automatically: ${song.name}${from ? ` (${from})` : ""}${song.otherVersion ? `, another version of ${music.name}` : song.asked && song.asked.trim() !== String(music.name || "").trim() ? `, the backup song` : ""}.`;
             post.targets[accId] = { status: "posted", remoteId: res.remoteId || "", url: res.url || "", note: [songNote, res.note].filter(Boolean).join(" "), song: { id: song.audioId, name: song.name, artist: song.artist, kind: song.kind }, at: new Date().toISOString() };
             await savePost(post);
             continue;

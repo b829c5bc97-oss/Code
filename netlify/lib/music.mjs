@@ -230,7 +230,7 @@ const MESSY = /\b(x|vs|mashup|remix|mix|slowed|sped|speed|reverb|8d|nightcore|ka
 export function songNames(name, part = "") {
   const out = [];
   const add = (n) => {
-    n = String(n || "").replace(/[“”"']/g, "").trim();
+    n = String(n || "").trim().replace(/^[“”"'‘’]+|[“”"'‘’]+$/g, "").trim();
     if (n && /[a-z]/i.test(n) && !out.some((o) => plain(o) === plain(n))) out.push(n);
   };
   add(name);
