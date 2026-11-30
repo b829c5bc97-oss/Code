@@ -1,0 +1,240 @@
+// Tests mac/phone.html (the iPhone-Mirroring-style window) against a fake phone that
+// speaks the same protocol as the Android HostService, through a local PeerJS server.
+const { PeerServer } = require('peer');
+const { JSDOM } = require('jsdom');
+const WebSocket = require('ws');
+const fs = require('fs');
+const crypto = require('crypto');
+const { TextEncoder } = require('util');
+
+const ROOT = process.env.ROOT || require('path').resolve(__dirname, '../..');
+PeerServer({ port: 9001, host: '127.0.0.1', path: '/', expire_timeout: 3000 });
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const results = [];
+function check(name, ok, extra = '') { results.push([name, !!ok]); console.log((ok ? 'PASS ' : 'FAIL ') + name + (extra ? '  — ' + extra : '')); }
+async function waitFor(fn, ms = 8000) { const t = Date.now(); while (Date.now() - t < ms) { try { if (fn()) return true; } catch (e) {} await sleep(40); } return false; }
+const sha = s => crypto.createHash('sha256').update(s, 'utf8').digest('hex');
+
+// ---------------- fake WebRTC shared by both sides
+const registry = { pcs: [] };
+class FakeDC {
+  constructor(label) { this.label = label; this.readyState = 'connecting'; this.bufferedAmount = 0; this.bufferedAmountLowThreshold = 0; this.binaryType = 'blob'; this.peer = null; this.l = {}; }
+  send(d) {
+    if (this.readyState !== 'open') throw new Error('dc not open');
+    let data = d;
+    if (typeof d !== 'string') data = d.byteLength !== undefined && d.buffer ? d.buffer.slice(d.byteOffset || 0, (d.byteOffset || 0) + d.byteLength) : d;
+    const p = this.peer; setTimeout(() => p.onmessage && p.onmessage({ data }), 0);
+  }
+  close() { this.readyState = 'closed'; }
+  addEventListener(t, f) { (this.l[t] = this.l[t] || []).push(f); }
+  removeEventListener(t, f) { this.l[t] = (this.l[t] || []).filter(x => x !== f); }
+  _open() { this.readyState = 'open'; this.onopen && this.onopen(); }
+}
+function makePC(side) {
+  return class FakePC {
+    constructor(cfg) { this.cfg = cfg; this.side = side; this.connectionState = 'new'; this.channels = []; registry.pcs.push(this); }
+    addTrack() { return { getParameters() { return { encodings: [{}] }; }, async setParameters() {} }; }
+    createDataChannel(label) { const dc = new FakeDC(label); this.channels.push(dc); return dc; }
+    async createOffer() { return { type: 'offer', sdp: 'v=0 fake offer' }; }
+    async createAnswer() { return { type: 'answer', sdp: 'v=0 fake answer' }; }
+    async setLocalDescription(d) {
+      this.localDescription = d;
+      setTimeout(() => this.onicecandidate && this.onicecandidate({ candidate: { toJSON() { return { candidate: 'candidate:1 1 udp 1 10.0.0.1 5000 typ host', sdpMid: '0', sdpMLineIndex: 0 }; } } }), 5);
+      if (side === 'controller') setTimeout(() => {
+        const hostPc = registry.pcs.filter(p => p.side === 'host' && p.connectionState !== 'closed').pop();
+        for (const hdc of hostPc.channels) { const cdc = new FakeDC(hdc.label); cdc.peer = hdc; hdc.peer = cdc; this.ondatachannel({ channel: cdc }); hdc._open(); cdc._open(); }
+        for (const p of [hostPc, this]) { p.connectionState = 'connected'; p.onconnectionstatechange && p.onconnectionstatechange(); }
+      }, 60);
+    }
+    async setRemoteDescription(d) { this.remoteDescription = d; if (side === 'controller') setTimeout(() => this.ontrack && this.ontrack({ streams: [{}], track: {} }), 5); }
+    async addIceCandidate() { this.iceAdded = (this.iceAdded || 0) + 1; }
+    async getStats() { return new Map(); }
+    close() { this.connectionState = 'closed'; }
+  };
+}
+
+// ---------------- fake phone (mirrors HostService protocol)
+const PHONE_ID = '555666777', PIN = '135790';
+const phone = { keys: new Map(), got: [], ws: null, pc: null, ctl: null, file: null, peer: null, lastAuthMode: '' };
+const SIG_CAND = { candidate: 'candidate:1 1 udp 2122260223 10.0.0.1 5000 typ host', sdpMid: '0', sdpMLineIndex: 0 };
+const wrap = (type, dst, payload) => ({ type: 'CANDIDATE', dst, payload: { type: 'data', connectionId: 'dc_linkdesk', candidate: SIG_CAND, ld: { t: type, p: payload } } });
+function phoneSend(dst, payload) { phone.ws.send(JSON.stringify(wrap('ANSWER', dst, payload))); }
+function phoneCtl(obj) { if (phone.ctl && phone.ctl.readyState === 'open') phone.ctl.send(JSON.stringify(obj)); }
+const HostPC = makePC('host');
+const challenges = new Map();
+function startPhone() {
+  return new Promise(res => {
+    const ws = phone.ws = new WebSocket(`ws://127.0.0.1:9001/peerjs?key=peerjs&id=linkdesk-${PHONE_ID}&token=t1&version=1.5.4`);
+    ws.on('message', async raw => {
+      const m0 = JSON.parse(raw);
+      if (m0.type === 'OPEN') return res();
+      const ld = m0.payload && m0.payload.ld; if (!ld) return;
+      const src = m0.src, p = ld.p;
+      if (p.k === 'hello') { const nonce = crypto.randomBytes(16).toString('hex'); challenges.set(src, nonce); phoneSend(src, { k: 'challenge', nonce, os: 'android', name: 'Galaxy Test' }); }
+      else if (p.k === 'auth') {
+        const nonce = challenges.get(src); challenges.delete(src);
+        phone.lastAuthMode = p.mode || 'pin';
+        let ok = false, name = p.name || 'Mac';
+        if (p.mode === 'key') { const k = phone.keys.get(p.did); ok = !!k && sha(nonce + ':' + k) === p.proof; if (!ok) return phoneSend(src, { k: 'denied', why: 'unpaired' }); }
+        else { ok = sha(nonce + ':' + PIN) === p.proof; if (!ok) return phoneSend(src, { k: 'denied', why: 'pin' }); }
+        phone.peer = src; phone.did = p.did;
+        if (phone.pc) phone.pc.close();
+        const pc = phone.pc = new HostPC({ iceServers: [] });
+        phone.ctl = pc.createDataChannel('ctl'); phone.file = pc.createDataChannel('file');
+        phone.ctl.onmessage = e => { const m = JSON.parse(e.data); phone.got.push(m); onCtl(m); };
+        phone.file.onmessage = e => { phone.got.push({ file: typeof e.data === 'string' ? JSON.parse(e.data) : e.data.byteLength }); };
+        pc.onicecandidate = e => e.candidate && phoneSend(src, { k: 'ice', c: e.candidate.toJSON() });
+        const offer = await pc.createOffer(); await pc.setLocalDescription(offer);
+        phoneSend(src, { k: 'sdp', sdp: offer, ice: [], os: 'android', name: 'Galaxy Test', w: 1080, h: 2340 });
+      } else if (p.k === 'sdp') { await phone.pc.setRemoteDescription(p.sdp); phone.gotAnswer = true; }
+      else if (p.k === 'ice') { await phone.pc.addIceCandidate(p.c); }
+      else if (p.k === 'bye') { phone.pc && phone.pc.close(); }
+    });
+  });
+}
+function onCtl(m) {
+  if (m.t === 'sub') {
+    phoneCtl({ t: 'info', os: 'android', name: 'Galaxy Test', w: 1080, h: 2340, bat: 81, notifAccess: true });
+    phoneCtl({ t: 'notif-snapshot', items: [
+      { t: 'notif', key: 'k1', pkg: 'com.whatsapp', app: 'WhatsApp', icon: '', title: 'Mom', text: 'Dinner at 8?', time: Date.now() - 60000, call: false, reply: true, actions: [{ i: 0, title: 'Reply', reply: true }, { i: 1, title: 'Mark as read', reply: false }] },
+      { t: 'notif', key: 'k2', pkg: 'com.google.android.gm', app: 'Gmail', icon: '', title: 'Invoice', text: 'Your invoice is ready', time: Date.now() - 120000, call: false, reply: false, actions: [] }] });
+  } else if (m.t === 'mirror') phoneCtl({ t: 'mirror', state: m.on ? 'on' : 'off' });
+  else if (m.t === 'pair-req') { const key = crypto.randomBytes(32).toString('hex'); phone.keys.set(m.did, key); phoneCtl({ t: 'paired', key, id: PHONE_ID, name: 'Galaxy Test' }); }
+  else if (m.t === 'contacts') phoneCtl({ t: 'contacts', q: m.q, items: [{ name: 'Rahul Sharma', number: '+91 98100 11111' }, { name: 'Riya', number: '98111 22222' }] });
+  else if (m.t === 'unpair') phone.keys.delete(phone.did);
+}
+
+function makePhoneWindow(settings) {
+  const ldCalls = [], listeners = {};
+  let html = fs.readFileSync(ROOT + '/mac/phone.html', 'utf8')
+    .replace("host: '0.peerjs.com', port: 443", "host: '127.0.0.1', port: 9001").replace(/wss:\/\//g, 'ws://');
+  const dom = new JSDOM(html, {
+    runScripts: 'dangerously', url: 'https://localhost/phone.html', pretendToBeVisual: true,
+    beforeParse(win) {
+      win.RTCPeerConnection = makePC('controller');
+      win.TextEncoder = TextEncoder;
+      win.ld = {
+        send: (ch, d) => { ldCalls.push([ch, d]); if (ch === 'file:end' && d.ok) setTimeout(() => listeners['file:done'] && listeners['file:done']({ id: d.id, ok: true, where: 'Downloads/LinkDesk' }), 5); },
+        invoke: async (ch, d) => {
+          ldCalls.push(['invoke:' + ch, d]);
+          if (ch === 'pair:get') return { ...settings };
+          if (ch === 'pair:save') { settings.phone = d; return true; }
+          if (ch === 'pair:forget') { settings.phone = null; return true; }
+        },
+        on: (ch, cb) => { listeners[ch] = cb; }
+      };
+    }
+  });
+  return { dom, win: dom.window, doc: dom.window.document, ldCalls, listeners, settings };
+}
+
+(async () => {
+  await sleep(300);
+  await startPhone();
+  const P = makePhoneWindow({ phone: null, did: '424242424', macName: 'Test MacBook', clipSync: true, notifs: true });
+  const $ = id => P.doc.getElementById(id);
+  const sent = t => phone.got.filter(m => m.t === t);
+  check('unpaired window shows pairing screen', await waitFor(() => !$('pairLayer').classList.contains('hidden')));
+  P.listeners['phone:visible'](true);
+
+  // wrong PIN
+  $('pairId').value = '555 666 777'; $('pairPin').value = '000000'; $('pairGo').click();
+  check('wrong PIN shows error', await waitFor(() => $('pairErr').textContent === 'Wrong PIN.'), $('pairErr').textContent);
+
+  // pair
+  $('pairPin').value = PIN; $('pairGo').click();
+  check('pair request sent after PIN', await waitFor(() => sent('pair-req').length === 1));
+  check('pair saved on Mac with key', await waitFor(() => P.settings.phone && P.settings.phone.key && P.settings.phone.id === PHONE_ID), JSON.stringify(P.settings.phone));
+  check('asked phone to show screen (window visible)', await waitFor(() => sent('mirror').some(m => m.on === true)));
+  check('subscribed to notifications', sent('sub').length >= 1);
+  check('status reported connected', await waitFor(() => P.ldCalls.some(([ch, d]) => ch === 'phone:status' && d.state === 'connected')));
+  check('aspect sent to main', P.ldCalls.some(([ch, d]) => ch === 'phone:aspect' && d.h === 2340));
+  check('pair screen hidden after pairing', $('pairLayer').classList.contains('hidden'));
+
+  // notifications
+  check('snapshot rendered in sheet', await waitFor(() => $('nList').textContent.includes('Dinner at 8?') && $('nList').textContent.includes('Invoice')));
+  check('snapshot did not spam Mac notifications', !P.ldCalls.some(([ch]) => ch === 'phone:notify'));
+  phoneCtl({ t: 'notif', key: 'k3', pkg: 'com.whatsapp', app: 'WhatsApp', icon: '', title: 'Rahul', text: 'On my way', time: Date.now(), call: false, reply: true, actions: [{ i: 0, title: 'Reply', reply: true }] });
+  check('new notification → Mac banner with reply', await waitFor(() => P.ldCalls.some(([ch, d]) => ch === 'phone:notify' && d.key === 'k3' && d.reply === true)));
+  check('badge shows unseen count', $('nBadge').textContent === '1' && !$('nBadge').classList.contains('hidden'), $('nBadge').textContent);
+  P.listeners['phone:notif-reply']({ key: 'k3', text: 'Ok see you' });
+  check('reply from Mac banner reaches phone', await waitFor(() => sent('notif-reply').some(m => m.key === 'k3' && m.text === 'Ok see you')));
+  // reply inside the sheet
+  $('bNotif').click();
+  const card = [...P.doc.querySelectorAll('.n')].find(n => n.dataset.key === 'k1');
+  card.querySelector('[data-reply]').value = 'Yes!'; card.querySelector('[data-act="reply"]').click();
+  check('reply inside sheet reaches phone', await waitFor(() => sent('notif-reply').some(m => m.key === 'k1' && m.text === 'Yes!')));
+  card.querySelector('[data-act="action"]').click();
+  check('notification button (Mark as read) reaches phone', await waitFor(() => sent('notif-action').some(m => m.key === 'k1' && m.i === 1)));
+  [...P.doc.querySelectorAll('.n')].find(n => n.dataset.key === 'k2').querySelector('[data-act="open"]').click();
+  check('clicking notification opens it on phone', await waitFor(() => sent('notif-open').some(m => m.key === 'k2')));
+  phoneCtl({ t: 'notif-removed', key: 'k2' });
+  check('removed notification disappears', await waitFor(() => !$('nList').textContent.includes('Invoice')));
+
+  // calls
+  phoneCtl({ t: 'call', state: 'ringing', name: 'Mom' });
+  check('incoming call banner shows', await waitFor(() => !$('call').classList.contains('hidden') && $('callName').textContent === 'Mom'));
+  check('incoming call → Mac notification', P.ldCalls.some(([ch, d]) => ch === 'phone:call' && d.state === 'ringing' && d.name === 'Mom'));
+  P.listeners['phone:call-action']('answer');
+  check('Answer from Mac notification reaches phone', await waitFor(() => sent('call-answer').length === 1));
+  phoneCtl({ t: 'call', state: 'active', name: 'Mom' });
+  check('active call hides Answer', await waitFor(() => $('callAnswer').classList.contains('hidden')));
+  $('callEnd').click();
+  check('Hang up reaches phone', await waitFor(() => sent('call-end').length === 1));
+  phoneCtl({ t: 'call', state: 'idle' });
+  check('call banner hides when call ends', await waitFor(() => $('call').classList.contains('hidden')));
+
+  // dialer + contacts
+  $('bCall').click();
+  check('contacts requested when opening Call', await waitFor(() => sent('contacts').length >= 1));
+  check('contacts listed', await waitFor(() => $('cList').textContent.includes('Rahul Sharma')));
+  $('cList').querySelector('[data-c="call"]').click();
+  check('calling a contact dials on phone', await waitFor(() => sent('dial').some(m => m.number === '+91 98100 11111')));
+
+  // WhatsApp compose
+  $('bMsg').click();
+  $('waTo').value = '9811122222'; $('waText').value = 'Hello from Mac'; $('waGo').click();
+  check('WhatsApp message sent to phone (auto-send)', await waitFor(() => sent('wa').some(m => m.number === '9811122222' && m.text === 'Hello from Mac' && m.send === true)));
+
+  // keyboard typing into the phone
+  P.win.dispatchEvent(new P.win.KeyboardEvent('keydown', { key: 'h' }));
+  P.win.dispatchEvent(new P.win.KeyboardEvent('keydown', { key: 'Enter' }));
+  check('typing goes to the phone', await waitFor(() => sent('text').some(m => m.s === 'h') && sent('enter').length >= 1));
+
+  // nav buttons
+  P.doc.querySelector('#nav [data-key="home"]').click();
+  check('Home button works', await waitFor(() => sent('key').some(m => m.k === 'home')));
+
+  // clipboard both ways
+  P.listeners['phone:clip']('copied on mac');
+  check('Mac clipboard reaches phone', await waitFor(() => sent('clip').some(m => m.s === 'copied on mac')));
+  phoneCtl({ t: 'clip-to-mac', s: 'from phone' });
+  check('phone share-text lands in Mac clipboard', await waitFor(() => P.ldCalls.some(([ch, d]) => ch === 'clip:set' && d === 'from phone')));
+
+  // phone → Mac file
+  phone.file.send(JSON.stringify({ t: 'fs', id: 'f1', name: 'photo.jpg', size: 20000, mime: 'image/jpeg' }));
+  phone.file.send(new Uint8Array(20000).fill(3));
+  phone.file.send(JSON.stringify({ t: 'fe', id: 'f1' }));
+  check('file from phone saved on Mac', await waitFor(() => P.ldCalls.some(([ch, d]) => ch === 'file:end' && d.ok) && P.ldCalls.filter(([ch]) => ch === 'file:chunk').reduce((n, [, d]) => n + d.data.byteLength, 0) === 20000));
+  check('phone told file was saved', await waitFor(() => phone.got.some(m => m.file && m.file.t === 'fd' && m.file.ok)));
+
+  // closing the window stops the screen
+  P.listeners['phone:visible'](false);
+  check('hiding the window turns the screen off', await waitFor(() => sent('mirror').some(m => m.on === false)));
+
+  // auto-reconnect with the saved key
+  const before = sent('sub').length;
+  phoneSend(phone.peer, { k: 'bye' });
+  check('reconnects by itself using the pairing key', await waitFor(() => sent('sub').length > before && phone.lastAuthMode === 'key', 12000), 'auth=' + phone.lastAuthMode);
+  check('no PIN prompt on reconnect', $('pairLayer').classList.contains('hidden'));
+
+  // phone removes this Mac → window asks to pair again
+  phone.keys.clear();
+  phoneSend(phone.peer, { k: 'bye' });
+  check('removed Mac goes back to pairing screen', await waitFor(() => !$('pairLayer').classList.contains('hidden'), 12000));
+  check('Mac forgot the old key', P.settings.phone === null);
+
+  const failed = results.filter(r => !r[1]).length;
+  console.log(`\n${results.length - failed}/${results.length} checks passed`);
+  process.exit(failed ? 1 : 0);
+})().catch(e => { console.error(e); process.exit(2); });

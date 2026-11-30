@@ -1,0 +1,717 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' wss://0.peerjs.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob: mediastream:; script-src 'self' 'unsafe-inline'">
+<title>Phone</title>
+<style>
+  :root{--bezel:#0c0d10;--edge:rgba(255,255,255,.09);--text:#f2f4f8;--muted:#9aa2b5;--accent:#4f8cff;--accent2:#7c5cff;--ok:#2fd18b;--warn:#ffb547;--bad:#ff5d6c;--sheet:rgba(22,25,33,.92)}
+  *{box-sizing:border-box;-webkit-user-select:none;user-select:none}
+  html,body{margin:0;height:100%;background:transparent;color:var(--text);font:13px/1.4 -apple-system,BlinkMacSystemFont,"SF Pro Text",sans-serif;overflow:hidden}
+  button{font:inherit;color:inherit;border:0;background:none;cursor:pointer;-webkit-app-region:no-drag}
+  input,textarea{font:inherit;color:var(--text);-webkit-user-select:text;user-select:text;-webkit-app-region:no-drag}
+  .hidden{display:none!important}
+
+  #shell{position:absolute;inset:6px;border-radius:40px;background:var(--bezel);border:1px solid var(--edge);
+    box-shadow:0 18px 50px rgba(0,0,0,.55),inset 0 0 0 2px #050507;display:flex;flex-direction:column;padding:0 9px 0;overflow:hidden}
+  #top{height:36px;flex:0 0 36px;display:flex;align-items:center;gap:6px;padding:0 8px;-webkit-app-region:drag}
+  #dot{width:8px;height:8px;border-radius:50%;background:var(--warn);flex:0 0 auto}
+  #name{font-weight:600;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;flex:1}
+  #bat{font-size:11px;color:var(--muted);white-space:nowrap}
+  .ib{width:26px;height:26px;border-radius:8px;display:grid;place-items:center;position:relative;color:#cfd5e2}
+  .ib:hover{background:rgba(255,255,255,.08)}
+  .ib.on{background:rgba(79,140,255,.25);color:#fff}
+  .ib svg{width:15px;height:15px}
+  .badge{position:absolute;top:1px;right:0;min-width:14px;height:14px;padding:0 3px;border-radius:7px;background:var(--bad);color:#fff;font-size:9px;font-weight:700;display:grid;place-items:center}
+  #stage{position:relative;flex:1 1 auto;border-radius:30px;overflow:hidden;background:#000;touch-action:none}
+  #frame{position:absolute;overflow:hidden}
+  #v{position:absolute;pointer-events:none}
+  #nav{height:34px;flex:0 0 34px;display:flex;align-items:center;justify-content:center;gap:34px;-webkit-app-region:drag}
+  #nav button{width:34px;height:26px;border-radius:8px;display:grid;place-items:center;color:#c7cdd9}
+  #nav button:hover{background:rgba(255,255,255,.08)}
+  #nav svg{width:15px;height:15px}
+
+  /* overlays inside the screen */
+  .layer{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:26px;background:radial-gradient(120% 80% at 50% 0%,#1b2140 0%,#07080c 70%)}
+  .spin{width:30px;height:30px;border-radius:50%;border:3px solid #2a3142;border-top-color:var(--accent);animation:sp .9s linear infinite;margin-bottom:14px}
+  @keyframes sp{to{transform:rotate(360deg)}}
+  .big{font-size:17px;font-weight:700;margin:4px 0 6px}
+  .sub{color:var(--muted);font-size:12.5px;max-width:260px}
+  .btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;border-radius:12px;padding:10px 16px;background:#252b3b;font-weight:600;margin-top:14px}
+  .btn.pri{background:linear-gradient(135deg,var(--accent),var(--accent2))}
+  .btn.ok{background:var(--ok);color:#06210f}
+  .btn.bad{background:var(--bad)}
+  .field{width:100%;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.1);border-radius:12px;padding:11px 12px;outline:none;margin-top:8px}
+  .field:focus{border-color:var(--accent)}
+  #pairId{font-size:20px;letter-spacing:2px;text-align:center;font-variant-numeric:tabular-nums}
+  #pairPin{text-align:center;font-size:16px}
+  .err{color:var(--bad);font-size:12px;min-height:18px;margin-top:8px}
+  .mark{width:54px;height:54px;border-radius:16px;background:linear-gradient(135deg,var(--accent),var(--accent2));display:grid;place-items:center;margin-bottom:12px;box-shadow:0 10px 30px rgba(79,140,255,.35)}
+  .mark svg{width:28px;height:28px}
+  .steps{text-align:left;color:var(--muted);font-size:12px;margin:10px 0 4px;padding-left:18px}
+  .steps li{margin:3px 0}
+
+  #call{position:absolute;left:10px;right:10px;top:10px;border-radius:22px;background:rgba(20,24,32,.94);backdrop-filter:blur(14px);
+    padding:12px 14px;display:flex;align-items:center;gap:10px;box-shadow:0 10px 30px rgba(0,0,0,.5);z-index:5}
+  #call .who{flex:1;min-width:0}
+  #call b{display:block;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  #call span{font-size:11px;color:var(--muted)}
+  .round{width:38px;height:38px;border-radius:50%;display:grid;place-items:center;font-size:16px}
+  .round.ok{background:var(--ok)}.round.bad{background:var(--bad)}
+
+  .sheet{position:absolute;inset:0;background:var(--sheet);backdrop-filter:blur(18px);display:flex;flex-direction:column;z-index:6;animation:up .18s ease-out}
+  @keyframes up{from{transform:translateY(16px);opacity:0}}
+  .sh-head{display:flex;align-items:center;padding:14px 14px 8px;gap:8px}
+  .sh-head h3{margin:0;font-size:16px;flex:1}
+  .sh-body{flex:1;overflow-y:auto;padding:4px 12px 14px}
+  .empty{color:var(--muted);text-align:center;margin-top:40px;font-size:12.5px}
+  .n{background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.06);border-radius:16px;padding:10px 11px;margin-bottom:8px}
+  .n-top{display:flex;align-items:center;gap:7px;color:var(--muted);font-size:11px}
+  .n-top img{width:16px;height:16px;border-radius:4px}
+  .n-top .x{margin-left:auto;width:20px;height:20px;border-radius:6px}
+  .n-top .x:hover{background:rgba(255,255,255,.1)}
+  .n-main{cursor:pointer;margin-top:4px}
+  .n-title{font-weight:600;font-size:13px}
+  .n-text{font-size:12.5px;color:#d5dae5;white-space:pre-wrap;word-break:break-word;max-height:7.2em;overflow:hidden}
+  .n-acts{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+  .chip{border-radius:9px;background:rgba(255,255,255,.08);padding:5px 9px;font-size:11.5px;font-weight:600}
+  .chip:hover{background:rgba(255,255,255,.14)}
+  .reply{display:flex;gap:6px;margin-top:8px}
+  .reply input{flex:1;background:rgba(0,0,0,.35);border:1px solid rgba(255,255,255,.1);border-radius:10px;padding:7px 9px;outline:none}
+  .reply input:focus{border-color:var(--accent)}
+  .reply button{background:var(--accent);border-radius:10px;padding:0 11px;font-weight:700}
+  .pad{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:10px 4px}
+  .pad button{height:44px;border-radius:14px;background:rgba(255,255,255,.07);font-size:18px;font-weight:600}
+  .pad button:hover{background:rgba(255,255,255,.13)}
+  #dialNum{font-size:22px;text-align:center;letter-spacing:1px}
+  .c{display:flex;align-items:center;gap:8px;padding:8px 6px;border-radius:12px}
+  .c:hover{background:rgba(255,255,255,.05)}
+  .c .av{width:30px;height:30px;border-radius:50%;background:#2a3350;display:grid;place-items:center;font-weight:700;font-size:12px}
+  .c .ci{flex:1;min-width:0}
+  .c .ci b{display:block;font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .c .ci span{font-size:11px;color:var(--muted)}
+  .c button{width:30px;height:30px;border-radius:10px;background:rgba(255,255,255,.07)}
+  label.ck{display:flex;align-items:center;gap:6px;color:var(--muted);font-size:12px;margin-top:10px}
+  #toast{position:absolute;left:50%;bottom:14px;transform:translateX(-50%);background:rgba(25,29,40,.96);border:1px solid rgba(255,255,255,.1);
+    padding:8px 12px;border-radius:12px;font-size:12px;opacity:0;transition:opacity .2s;pointer-events:none;z-index:9;max-width:88%;text-align:center}
+  #toast.show{opacity:1}
+  #drop{position:absolute;inset:8px;border:2px dashed var(--accent);border-radius:24px;display:grid;place-items:center;background:rgba(79,140,255,.12);font-weight:700;z-index:8;pointer-events:none}
+  #kbd{position:fixed;left:-1000px;top:0;width:10px;height:10px;opacity:0}
+</style>
+</head>
+<body>
+<div id="shell">
+  <div id="top">
+    <div id="dot"></div><div id="name">Phone</div><div id="bat"></div>
+    <button class="ib" id="bNotif" title="Notifications"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 8a6 6 0 1 1 12 0c0 7 3 8 3 8H3s3-1 3-8"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg><span class="badge hidden" id="nBadge">0</span></button>
+    <button class="ib" id="bCall" title="Call"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1.9.4 1.8.7 2.7a2 2 0 0 1-.5 2.1L8 9.8a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.6 2.7.7a2 2 0 0 1 1.7 2z"/></svg></button>
+    <button class="ib" id="bMsg" title="WhatsApp message"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.4 8.4 0 0 1-12.4 7.4L3 21l2.1-5.6A8.4 8.4 0 1 1 21 11.5z"/></svg></button>
+    <button class="ib" id="bFile" title="Send files to phone"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21.4 11.1 12.2 20.3a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5"/></svg></button>
+    <button class="ib" id="bPin" title="Keep on top"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"/><path d="M9 10.8V5h6v5.8l2 3.2H7z"/><path d="M8 5h8"/></svg></button>
+    <button class="ib" id="bHide" title="Close (stays connected)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+  </div>
+
+  <div id="stage">
+    <div id="frame"><video id="v" autoplay playsinline muted></video></div>
+
+    <!-- pairing -->
+    <div class="layer hidden" id="pairLayer">
+      <div class="mark"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="2" width="12" height="20" rx="3"/><path d="M11 18h2"/></svg></div>
+      <div class="big">Pair your phone</div>
+      <ol class="steps"><li>Open <b>LinkDesk</b> on your phone and turn it on.</li><li>Type the <b>Phone ID</b> and <b>PIN</b> it shows.</li></ol>
+      <input class="field" id="pairId" placeholder="Phone ID" inputmode="numeric" maxlength="11">
+      <input class="field" id="pairPin" type="password" placeholder="PIN">
+      <button class="btn pri" id="pairGo" style="width:100%">Pair</button>
+      <div class="err" id="pairErr"></div>
+      <div class="sub">You only do this once. After that your phone connects by itself.</div>
+    </div>
+
+    <!-- connecting / offline / asking -->
+    <div class="layer hidden" id="stateLayer">
+      <div class="spin" id="stateSpin"></div>
+      <div class="big" id="stateTitle">Connecting…</div>
+      <div class="sub" id="stateSub"></div>
+      <button class="btn hidden" id="stateBtn">Try again</button>
+    </div>
+
+    <div id="call" class="hidden">
+      <div class="round" style="background:#2a3350">📞</div>
+      <div class="who"><b id="callName">Call</b><span id="callState">Incoming call</span></div>
+      <button class="round ok" id="callAnswer" title="Answer">✓</button>
+      <button class="round bad" id="callEnd" title="Decline / hang up">✕</button>
+    </div>
+
+    <!-- notifications -->
+    <div class="sheet hidden" id="sheetNotif">
+      <div class="sh-head"><h3>Notifications</h3><button class="chip" id="nClear">Clear all</button><button class="ib" data-close>✕</button></div>
+      <div class="sh-body" id="nList"></div>
+    </div>
+
+    <!-- calls -->
+    <div class="sheet hidden" id="sheetCall">
+      <div class="sh-head"><h3>Call</h3><button class="ib" data-close>✕</button></div>
+      <div class="sh-body">
+        <input class="field" id="dialNum" placeholder="Number" inputmode="tel">
+        <div class="pad" id="pad"></div>
+        <button class="btn ok" id="dialGo" style="width:100%;margin-top:4px">📞 Call from phone</button>
+        <input class="field" id="cSearch" placeholder="Search contacts" style="margin-top:14px">
+        <div id="cList"></div>
+        <div class="sub" style="margin:12px auto 0;text-align:center">You'll talk through the phone or earbuds connected to it — Android doesn't let apps send call audio to a computer.</div>
+      </div>
+    </div>
+
+    <!-- WhatsApp -->
+    <div class="sheet hidden" id="sheetMsg">
+      <div class="sh-head"><h3>WhatsApp message</h3><button class="ib" data-close>✕</button></div>
+      <div class="sh-body">
+        <input class="field" id="waTo" placeholder="Name or number">
+        <div id="waList"></div>
+        <textarea class="field" id="waText" rows="5" placeholder="Message" style="resize:none"></textarea>
+        <label class="ck"><input type="checkbox" id="waAuto" checked> Send automatically</label>
+        <button class="btn pri" id="waGo" style="width:100%">Send</button>
+        <div class="sub" style="margin:10px auto 0;text-align:center">10-digit numbers are treated as Indian (+91). To reply to a chat, use the reply box in Notifications.</div>
+      </div>
+    </div>
+
+    <div id="drop" class="hidden">Drop to send to your phone</div>
+    <div id="toast"></div>
+  </div>
+
+  <div id="nav">
+    <button data-key="back" title="Back"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg></button>
+    <button data-key="home" title="Home"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><circle cx="12" cy="12" r="6.5"/></svg></button>
+    <button data-key="recents" title="Recent apps"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><rect x="6" y="6" width="12" height="12" rx="2.5"/></svg></button>
+  </div>
+</div>
+<textarea id="kbd"></textarea>
+<input type="file" id="filePick" multiple class="hidden">
+
+<script>
+{
+/* ==================================================================
+   LinkDesk phone window — iPhone-Mirroring-style view of a paired Android phone.
+   Pairs once with ID + PIN, then reconnects by itself with a secret key.
+   ================================================================== */
+const CFG = { host: '0.peerjs.com', port: 443, path: '/', key: 'peerjs', prefix: 'linkdesk-' };
+const DEFAULT_ICE = [{ urls: 'stun:stun.l.google.com:19302' }, { urls: 'stun:stun.cloudflare.com:3478' },
+  { urls: ['turn:eu-0.turn.peerjs.com:3478', 'turn:us-0.turn.peerjs.com:3478'], username: 'peerjs', credential: 'peerjsp' }];
+const $ = id => document.getElementById(id);
+const clamp = (v, a = 0, b = 1) => Math.min(b, Math.max(a, v));
+const rand = n => Array.from(crypto.getRandomValues(new Uint8Array(n)), b => (b % 36).toString(36)).join('');
+const r4 = n => Math.round(n * 10000) / 10000;
+const fmtId = s => String(s).replace(/\D/g, '').slice(0, 9).replace(/(\d{3})(?=\d)/g, '$1 ');
+const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+let toastT;
+function toast(msg, ms = 2600) { const t = $('toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('show'), ms); }
+
+function sha256(str) {
+  const K = [0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2];
+  const bytes = new TextEncoder().encode(str), l = bytes.length, bl = ((l + 9 + 63) >> 6) << 6;
+  const m = new Uint8Array(bl); m.set(bytes); m[l] = 0x80;
+  const dv = new DataView(m.buffer), bits = l * 8;
+  dv.setUint32(bl - 4, bits >>> 0); dv.setUint32(bl - 8, Math.floor(bits / 0x100000000));
+  let h = [0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19];
+  const w = new Uint32Array(64);
+  for (let i = 0; i < bl; i += 64) {
+    for (let t = 0; t < 16; t++) w[t] = dv.getUint32(i + t * 4);
+    for (let t = 16; t < 64; t++) {
+      const a = w[t - 15], b = w[t - 2];
+      const s0 = ((a >>> 7) | (a << 25)) ^ ((a >>> 18) | (a << 14)) ^ (a >>> 3);
+      const s1 = ((b >>> 17) | (b << 15)) ^ ((b >>> 19) | (b << 13)) ^ (b >>> 10);
+      w[t] = (w[t - 16] + s0 + w[t - 7] + s1) | 0;
+    }
+    let [A, B, C, D, E, F, G, H] = h;
+    for (let t = 0; t < 64; t++) {
+      const S1 = ((E >>> 6) | (E << 26)) ^ ((E >>> 11) | (E << 21)) ^ ((E >>> 25) | (E << 7));
+      const t1 = (H + S1 + ((E & F) ^ (~E & G)) + K[t] + w[t]) | 0;
+      const S0 = ((A >>> 2) | (A << 30)) ^ ((A >>> 13) | (A << 19)) ^ ((A >>> 22) | (A << 10));
+      const t2 = (S0 + ((A & B) ^ (A & C) ^ (B & C))) | 0;
+      H = G; G = F; F = E; E = (D + t1) | 0; D = C; C = B; B = A; A = (t1 + t2) | 0;
+    }
+    h = [(h[0]+A)|0,(h[1]+B)|0,(h[2]+C)|0,(h[3]+D)|0,(h[4]+E)|0,(h[5]+F)|0,(h[6]+G)|0,(h[7]+H)|0];
+  }
+  return h.map(x => (x >>> 0).toString(16).padStart(8, '0')).join('');
+}
+
+/* ---------- signalling (messages ride inside PeerJS-style CANDIDATE messages) ---------- */
+const SIG_CAND = { candidate: 'candidate:1 1 udp 2122260223 10.0.0.1 5000 typ host', sdpMid: '0', sdpMLineIndex: 0 };
+function wrapSig(type, dst, payload) { return { type: 'CANDIDATE', dst, payload: { type: 'data', connectionId: 'dc_linkdesk', candidate: SIG_CAND, ld: { t: type, p: payload } } }; }
+function unwrapSig(m) { const ld = m && m.payload && m.payload.ld; return ld ? { type: ld.t, src: m.src, dst: m.dst, payload: ld.p } : m; }
+class Sig {
+  constructor(id, onMsg, onClose) { this.id = id; this.onMsg = onMsg; this.onClose = onClose; this.q = []; this.open = false; }
+  connect() {
+    return new Promise((resolve, reject) => {
+      const url = `wss://${CFG.host}:${CFG.port}${CFG.path}peerjs?key=${CFG.key}&id=${encodeURIComponent(this.id)}&token=${rand(10)}&version=1.5.4`;
+      let settled = false;
+      const ws = this.ws = new WebSocket(url);
+      const fail = why => { if (!settled) { settled = true; reject(new Error(why)); } };
+      const timer = setTimeout(() => { fail('timeout'); try { ws.close(); } catch (e) {} }, 12000);
+      ws.onmessage = e => {
+        let m; try { m = JSON.parse(e.data); } catch (_) { return; }
+        if (m.type === 'OPEN') { this.open = true; settled = true; clearTimeout(timer); this.q.splice(0).forEach(x => ws.send(x)); resolve(); }
+        else if (m.type === 'ID-TAKEN' || m.type === 'INVALID-KEY' || m.type === 'ERROR') { clearTimeout(timer); fail(m.type); }
+        else this.onMsg(unwrapSig(m));
+      };
+      ws.onerror = () => fail('network');
+      ws.onclose = () => { clearTimeout(timer); clearInterval(this.hb); this.open = false; fail('closed'); if (this.onClose) this.onClose(); };
+      this.hb = setInterval(() => this.raw({ type: 'HEARTBEAT' }), 5000);
+    });
+  }
+  raw(obj) { const s = JSON.stringify(obj); if (this.open && this.ws.readyState === 1) this.ws.send(s); else this.q.push(s); }
+  send(type, dst, payload) { this.raw(wrapSig(type, dst, payload)); }
+  close() { this.onClose = null; clearInterval(this.hb); try { this.ws.close(); } catch (e) {} }
+}
+
+/* ---------- state ---------- */
+let S = { phone: null, did: '', macName: 'Mac', clipSync: true, notifs: true };
+let sig = null, pc = null, ctl = null, fch = null, hostPeer = '', live = false, connecting = false;
+let authMode = 'key', authSecret = '', pendingIce = [], remoteSet = false, connectTimer = 0, retryT = 0, retryDelay = 3000;
+let visible = false, info = { w: 1080, h: 2400 }, phoneName = 'Phone', bat = null, mirrorState = 'off', statsT = 0;
+const notifs = new Map();
+let unseen = 0, callInfo = { state: 'idle', name: '' };
+
+function setStatus(state, text) {
+  const color = state === 'connected' ? 'var(--ok)' : state === 'offline' || state === 'error' ? 'var(--bad)' : state === 'unpaired' ? 'var(--muted)' : 'var(--warn)';
+  $('dot').style.background = color;
+  $('name').textContent = S.phone ? (S.phone.name || phoneName) : 'LinkDesk';
+  $('bat').textContent = bat != null && state === 'connected' ? bat + '%' : '';
+  $('dot').title = text || '';
+  ld.send('phone:status', { state, text: text || '', name: S.phone ? S.phone.name : '', bat });
+}
+
+function showLayer(which, title, sub, opts = {}) {
+  $('pairLayer').classList.toggle('hidden', which !== 'pair');
+  $('stateLayer').classList.toggle('hidden', which !== 'state');
+  if (which === 'state') {
+    $('stateTitle').textContent = title || '';
+    $('stateSub').textContent = sub || '';
+    $('stateSpin').classList.toggle('hidden', !opts.spin);
+    $('stateBtn').classList.toggle('hidden', !opts.btn);
+    if (opts.btn) { $('stateBtn').textContent = opts.btn; $('stateBtn').onclick = opts.onBtn; }
+  }
+}
+
+function refreshScreen() {
+  if (!S.phone) { showLayer('pair'); return; }
+  if (!live) return;
+  if (!visible) return;
+  if (mirrorState === 'on' && v.videoWidth) showLayer('none');
+  else if (mirrorState === 'asking') showLayer('state', 'Asking your phone…', 'Showing your screen needs a quick OK on the phone. LinkDesk presses it for you if “Let my Mac start screen sharing” is on.', { spin: true });
+  else if (mirrorState === 'denied') showLayer('state', 'Screen sharing was not allowed', 'On the phone, open LinkDesk and tap “Share screen now”.', { btn: 'Ask again', onBtn: () => send({ t: 'mirror', on: true }) });
+  else showLayer('state', 'Starting your screen…', '', { spin: true });
+}
+
+/* ---------- connection ---------- */
+function cleanup() {
+  live = false; clearInterval(statsT); clearTimeout(connectTimer);
+  try { ctl && ctl.close(); } catch (e) {} try { fch && fch.close(); } catch (e) {} try { pc && pc.close(); } catch (e) {}
+  if (sig) sig.close();
+  pc = ctl = fch = sig = null; pendingIce = []; remoteSet = false; mirrorState = 'off';
+  $('v').srcObject = null;
+}
+
+async function connect(mode, id, secret) {
+  if (connecting) return;
+  connecting = true; clearTimeout(retryT);
+  cleanup();
+  authMode = mode; authSecret = secret; hostPeer = CFG.prefix + id;
+  if (mode === 'key') { setStatus('connecting', 'Connecting to your phone…'); if (visible) showLayer('state', 'Connecting to ' + (S.phone.name || 'your phone') + '…', '', { spin: true }); }
+  try {
+    sig = new Sig(CFG.prefix + 'm-' + rand(12), onSig, () => { if (!live) fail('server'); });
+    await sig.connect();
+  } catch (e) { return fail('server'); }
+  sig.send('OFFER', hostPeer, { k: 'hello', v: 2, name: S.macName });
+  connectTimer = setTimeout(() => fail('timeout'), 15000);
+}
+
+function fail(why, detail) {
+  connecting = false;
+  cleanup();
+  if (authMode === 'pin') {
+    $('pairGo').disabled = false; $('pairGo').textContent = 'Pair';
+    $('pairErr').textContent = detail || (why === 'server' ? 'Could not reach the LinkDesk server. Check your internet.' : why === 'offline' || why === 'timeout' ? 'Your phone did not answer. Is LinkDesk turned on there?' : 'Could not pair.');
+    setStatus('unpaired', 'Not paired');
+    return;
+  }
+  const msg = why === 'server' ? 'No internet connection to the LinkDesk server.' : 'Your phone is offline, or LinkDesk is turned off on it.';
+  setStatus('offline', msg);
+  if (visible) showLayer('state', 'Can’t reach your phone', msg + ' Retrying automatically…', { btn: 'Try now', onBtn: () => { retryDelay = 3000; tryLink(); } });
+  scheduleRetry();
+}
+
+function scheduleRetry() {
+  if (!S.phone) return;
+  clearTimeout(retryT);
+  retryT = setTimeout(tryLink, retryDelay);
+  retryDelay = Math.min(Math.round(retryDelay * 1.6), visible ? 10000 : 30000);
+}
+function tryLink() { if (S.phone && !live && !connecting) connect('key', S.phone.id, S.phone.key); }
+
+async function onSig(m) {
+  if (m.src !== hostPeer) return;
+  if (m.type === 'EXPIRE') return fail('offline');
+  if (m.type === 'LEAVE') { if (live) phoneGone(); return; }
+  const p = m.payload || {};
+  switch (p.k) {
+    case 'challenge':
+      phoneName = p.name || phoneName;
+      if (authMode === 'key') sig.send('OFFER', hostPeer, { k: 'auth', mode: 'key', did: S.did, proof: sha256(p.nonce + ':' + authSecret), name: S.macName });
+      else sig.send('OFFER', hostPeer, { k: 'auth', did: S.did, proof: sha256(p.nonce + ':' + authSecret), name: S.macName });
+      break;
+    case 'denied':
+      if (p.why === 'unpaired') {
+        connecting = false; cleanup();
+        S.phone = null; await ld.invoke('pair:forget');
+        $('pairErr').textContent = 'Your phone no longer recognises this Mac. Pair again.';
+        showLayer('pair'); setStatus('unpaired', 'Not paired');
+      } else fail('denied', p.why === 'locked' ? 'Too many wrong PINs. Wait 10 minutes.' : p.why === 'pin' ? 'Wrong PIN.' : 'That took too long — try again.');
+      break;
+    case 'sdp': await onOffer(p); break;
+    case 'ice':
+      if (!p.c || !p.c.candidate) break;
+      if (pc && remoteSet) pc.addIceCandidate(p.c).catch(() => {}); else pendingIce.push(p.c);
+      break;
+    case 'bye': phoneGone(); break;
+  }
+}
+
+function phoneGone() { cleanup(); connecting = false; setStatus('offline', 'Phone disconnected'); retryDelay = 2000; scheduleRetry(); if (visible) showLayer('state', 'Reconnecting…', '', { spin: true }); }
+
+async function onOffer(p) {
+  clearTimeout(connectTimer);
+  phoneName = p.name || phoneName;
+  if (p.w && p.h) info = { w: p.w, h: p.h };
+  const ice = [...DEFAULT_ICE]; (p.ice || []).forEach(s => s && s.urls && ice.push(s));
+  pc = new RTCPeerConnection({ iceServers: ice });
+  pc.ontrack = e => { $('v').srcObject = e.streams[0] || new MediaStream([e.track]); };
+  pc.ondatachannel = e => {
+    if (e.channel.label === 'ctl') {
+      ctl = e.channel; ctl.onmessage = onCtl;
+      if (ctl.readyState === 'open') onCtlOpen(); else ctl.onopen = onCtlOpen;
+    } else if (e.channel.label === 'file') {
+      fch = e.channel; fch.binaryType = 'arraybuffer'; fch.bufferedAmountLowThreshold = 256 * 1024; fch.onmessage = onFileMsg;
+    }
+  };
+  pc.onicecandidate = e => { if (e.candidate && sig) sig.send('OFFER', hostPeer, { k: 'ice', c: e.candidate.toJSON() }); };
+  pc.onconnectionstatechange = () => {
+    if (!pc) return;
+    const st = pc.connectionState;
+    if (st === 'connected') {
+      live = true; connecting = false; retryDelay = 3000;
+      setStatus('connected', 'Connected');
+      statsT = setInterval(updateStats, 3000);
+      refreshScreen();
+    } else if (st === 'failed' || st === 'closed') phoneGone();
+  };
+  await pc.setRemoteDescription(p.sdp);
+  remoteSet = true; pendingIce.splice(0).forEach(c => pc.addIceCandidate(c).catch(() => {}));
+  const ans = await pc.createAnswer();
+  await pc.setLocalDescription(ans);
+  sig.send('OFFER', hostPeer, { k: 'sdp', sdp: { type: 'answer', sdp: pc.localDescription.sdp } });
+}
+
+function onCtlOpen() {
+  send({ t: 'sub', notif: true });
+  send({ t: 'mirror', on: visible });
+  if (authMode === 'pin') send({ t: 'pair-req', did: S.did, name: S.macName });
+}
+
+async function updateStats() {
+  if (!pc) return;
+  try {
+    const r = await pc.getStats(); let pair, lc = {}, rc = {};
+    r.forEach(s => { if (s.type === 'transport' && s.selectedCandidatePairId) pair = r.get(s.selectedCandidatePairId); });
+    if (pair) { lc = r.get(pair.localCandidateId) || {}; rc = r.get(pair.remoteCandidateId) || {}; }
+    const relay = lc.candidateType === 'relay' || rc.candidateType === 'relay';
+    const rtt = pair && pair.currentRoundTripTime != null ? Math.round(pair.currentRoundTripTime * 1000) + ' ms' : '';
+    $('dot').title = ['Connected', relay ? 'via relay' : 'direct', rtt].filter(Boolean).join(' · ');
+  } catch (e) {}
+}
+
+/* ---------- control channel ---------- */
+function send(obj) { if (ctl && ctl.readyState === 'open') ctl.send(JSON.stringify(obj)); }
+
+function onCtl(e) {
+  let m; try { m = JSON.parse(e.data); } catch (_) { return; }
+  switch (m.t) {
+    case 'info':
+      if (m.w && m.h) { info = { w: m.w, h: m.h }; ld.send('phone:aspect', info); }
+      if (m.bat != null) bat = m.bat;
+      if (m.name) phoneName = m.name;
+      setStatus('connected', 'Connected');
+      layout();
+      if (m.notifAccess === false) toast('Tip: turn on Notifications in LinkDesk on the phone to see them here.', 5000);
+      break;
+    case 'mirror': mirrorState = m.state; refreshScreen(); break;
+    case 'warn': toast(m.s, 4500); break;
+    case 'paired':
+      S.phone = { id: hostPeer.slice(CFG.prefix.length), name: m.name || phoneName, key: m.key };
+      authMode = 'key'; authSecret = m.key;
+      ld.invoke('pair:save', S.phone).then(() => { setStatus('connected', 'Connected'); toast('Paired with ' + S.phone.name + ' ✓'); });
+      $('pairGo').disabled = false; $('pairGo').textContent = 'Pair'; $('pairErr').textContent = '';
+      refreshScreen();
+      break;
+    case 'notif-snapshot': notifs.clear(); (m.items || []).forEach(n => notifs.set(n.key, n)); renderNotifs(); break;
+    case 'notif': onNotif(m); break;
+    case 'notif-removed': notifs.delete(m.key); renderNotifs(); break;
+    case 'notif-replied': if (m.ok) toast('Reply sent ✓'); break;
+    case 'call': onCall(m); break;
+    case 'contacts': renderContacts(m.items || []); break;
+    case 'clip-to-mac': ld.send('clip:set', String(m.s || '')); toast('Copied from your phone'); break;
+  }
+}
+
+/* ---------- notifications ---------- */
+function onNotif(n) {
+  const old = notifs.get(n.key);
+  notifs.set(n.key, n);
+  renderNotifs();
+  if (n.call) return; // calls are handled by the call banner
+  if (old && old.text === n.text && old.title === n.title) return;
+  if (!$('sheetNotif').classList.contains('hidden') && document.hasFocus()) return;
+  unseen++; updateBadge();
+  if (S.notifs) ld.send('phone:notify', { key: n.key, app: n.app, title: n.title, text: n.text, reply: !!n.reply, icon: n.icon || '' });
+}
+function updateBadge() { $('nBadge').textContent = unseen > 99 ? '99+' : unseen; $('nBadge').classList.toggle('hidden', !unseen); }
+const ago = t => { const s = Math.max(0, (Date.now() - t) / 1000); return s < 60 ? 'now' : s < 3600 ? Math.floor(s / 60) + 'm' : s < 86400 ? Math.floor(s / 3600) + 'h' : Math.floor(s / 86400) + 'd'; };
+function renderNotifs() {
+  const list = [...notifs.values()].filter(n => !n.call).sort((a, b) => b.time - a.time);
+  const box = $('nList');
+  if (!list.length) { box.innerHTML = '<div class="empty">No notifications</div>'; return; }
+  box.innerHTML = list.map(n => `
+    <div class="n" data-key="${esc(n.key)}">
+      <div class="n-top">${n.icon ? `<img src="data:image/png;base64,${esc(n.icon)}">` : ''}<span>${esc(n.app)} · ${ago(n.time)}</span><button class="x" data-act="dismiss" title="Clear">✕</button></div>
+      <div class="n-main" data-act="open"><div class="n-title">${esc(n.title)}</div><div class="n-text">${esc(n.text)}</div></div>
+      ${(n.actions || []).filter(a => !a.reply && a.title).length ? `<div class="n-acts">${n.actions.filter(a => !a.reply && a.title).map(a => `<button class="chip" data-act="action" data-i="${a.i}">${esc(a.title)}</button>`).join('')}</div>` : ''}
+      ${n.reply ? `<div class="reply"><input placeholder="Reply…" data-reply><button data-act="reply">Send</button></div>` : ''}
+    </div>`).join('');
+}
+$('nList').addEventListener('click', e => {
+  const b = e.target.closest('[data-act]'); if (!b) return;
+  const card = e.target.closest('.n'); const key = card.dataset.key; const act = b.dataset.act;
+  if (act === 'open') { send({ t: 'notif-open', key }); closeSheets(); }
+  else if (act === 'dismiss') { send({ t: 'notif-dismiss', key }); notifs.delete(key); renderNotifs(); }
+  else if (act === 'action') send({ t: 'notif-action', key, i: +b.dataset.i });
+  else if (act === 'reply') { const inp = card.querySelector('[data-reply]'); const text = inp.value.trim(); if (text) { send({ t: 'notif-reply', key, text }); inp.value = ''; } }
+});
+$('nList').addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.matches('[data-reply]')) { e.preventDefault(); e.target.nextElementSibling.click(); } });
+$('nClear').onclick = () => { [...notifs.keys()].forEach(key => send({ t: 'notif-dismiss', key })); notifs.clear(); renderNotifs(); };
+
+/* ---------- calls ---------- */
+function onCall(m) {
+  callInfo = { state: m.state, name: m.name || callInfo.name };
+  if (m.state === 'idle') { $('call').classList.add('hidden'); ld.send('phone:call', { state: 'idle' }); return; }
+  $('call').classList.remove('hidden');
+  $('callName').textContent = callInfo.name || 'Unknown caller';
+  $('callState').textContent = m.state === 'ringing' ? 'Incoming call' : 'On a call · talk on your phone';
+  $('callAnswer').classList.toggle('hidden', m.state !== 'ringing');
+  ld.send('phone:call', { state: m.state, name: callInfo.name });
+}
+$('callAnswer').onclick = () => send({ t: 'call-answer' });
+$('callEnd').onclick = () => send({ t: 'call-end' });
+$('pad').innerHTML = ['1','2','3','4','5','6','7','8','9','*','0','#'].map(k => `<button>${k}</button>`).join('');
+$('pad').addEventListener('click', e => { const b = e.target.closest('button'); if (b) $('dialNum').value += b.textContent; });
+$('dialGo').onclick = () => { const n = $('dialNum').value.trim(); if (!n) return toast('Type a number'); send({ t: 'dial', number: n }); toast('Calling from your phone…'); closeSheets(); };
+$('dialNum').addEventListener('keydown', e => { if (e.key === 'Enter') $('dialGo').click(); });
+let cTimer, cTarget = 'call';
+function searchContacts(q, target) { cTarget = target; clearTimeout(cTimer); cTimer = setTimeout(() => send({ t: 'contacts', q }), 250); }
+$('cSearch').addEventListener('input', e => searchContacts(e.target.value, 'call'));
+$('waTo').addEventListener('input', e => { const v2 = e.target.value; if (/[a-z]/i.test(v2)) searchContacts(v2, 'wa'); else $('waList').innerHTML = ''; });
+function renderContacts(items) {
+  const box = cTarget === 'wa' ? $('waList') : $('cList');
+  box.innerHTML = items.slice(0, 20).map(c => `
+    <div class="c" data-num="${esc(c.number)}" data-name="${esc(c.name)}">
+      <div class="av">${esc((c.name || '?').trim().charAt(0).toUpperCase())}</div>
+      <div class="ci"><b>${esc(c.name)}</b><span>${esc(c.number)}</span></div>
+      ${cTarget === 'wa' ? '<button data-c="pick" title="Message">💬</button>' : '<button data-c="call" title="Call">📞</button><button data-c="wa" title="WhatsApp">💬</button>'}
+    </div>`).join('') || '<div class="empty" style="margin-top:12px">No matches</div>';
+}
+function contactClick(e) {
+  const b = e.target.closest('[data-c]'); const row = e.target.closest('.c'); if (!row) return;
+  const num = row.dataset.num, name = row.dataset.name;
+  if (!b || b.dataset.c === 'call') { $('dialNum').value = num; if (b) { send({ t: 'dial', number: num }); toast('Calling ' + name + '…'); closeSheets(); } }
+  else if (b.dataset.c === 'wa' || b.dataset.c === 'pick') { openSheet('sheetMsg'); $('waTo').value = num; $('waTo').dataset.name = name; $('waList').innerHTML = ''; $('waText').focus(); }
+}
+$('cList').addEventListener('click', contactClick);
+$('waList').addEventListener('click', contactClick);
+$('waGo').onclick = () => {
+  const to = $('waTo').value.trim(), text = $('waText').value;
+  if (!/\d{6,}/.test(to.replace(/\D/g, ''))) return toast('Pick a contact or type a number');
+  send({ t: 'wa', number: to, text, send: $('waAuto').checked });
+  toast($('waAuto').checked ? 'Sending on WhatsApp…' : 'Opened in WhatsApp on your phone');
+  $('waText').value = ''; closeSheets();
+};
+
+/* ---------- sheets / toolbar ---------- */
+function openSheet(id) { closeSheets(); $(id).classList.remove('hidden'); if (id === 'sheetNotif') { unseen = 0; updateBadge(); renderNotifs(); } }
+function closeSheets() { document.querySelectorAll('.sheet').forEach(s => s.classList.add('hidden')); }
+document.querySelectorAll('[data-close]').forEach(b => b.onclick = closeSheets);
+$('bNotif').onclick = () => $('sheetNotif').classList.contains('hidden') ? openSheet('sheetNotif') : closeSheets();
+$('bCall').onclick = () => { if ($('sheetCall').classList.contains('hidden')) { openSheet('sheetCall'); if (live) searchContacts('', 'call'); } else closeSheets(); };
+$('bMsg').onclick = () => $('sheetMsg').classList.contains('hidden') ? openSheet('sheetMsg') : closeSheets();
+$('bFile').onclick = () => $('filePick').click();
+$('bPin').onclick = () => { $('bPin').classList.toggle('on'); ld.send('phone:ontop', $('bPin').classList.contains('on')); };
+$('bHide').onclick = () => ld.send('phone:hide');
+document.querySelectorAll('#nav [data-key]').forEach(b => b.onclick = () => send({ t: 'key', k: b.dataset.key }));
+
+/* ---------- pairing ---------- */
+$('pairId').addEventListener('input', e => { e.target.value = fmtId(e.target.value); });
+$('pairPin').addEventListener('keydown', e => { if (e.key === 'Enter') $('pairGo').click(); });
+$('pairGo').onclick = () => {
+  const id = $('pairId').value.replace(/\D/g, ''), pin = $('pairPin').value;
+  if (id.length !== 9) return ($('pairErr').textContent = 'The Phone ID has 9 digits.');
+  if (!pin) return ($('pairErr').textContent = 'Type the PIN shown on the phone.');
+  $('pairErr').textContent = ''; $('pairGo').disabled = true; $('pairGo').textContent = 'Pairing…';
+  connect('pin', id, pin);
+};
+
+/* ---------- layout: fit the phone screen into the stage ---------- */
+const v = $('v'), frame = $('frame'), stage = $('stage');
+function layout() {
+  const sw = stage.clientWidth, sh = stage.clientHeight, vw = v.videoWidth, vh = v.videoHeight;
+  if (!sw || !sh) return;
+  let crop = { x: 0, y: 0, w: 1, h: 1 };
+  const aspect = info.w && info.h ? info.w / info.h : 0.45;
+  if (vw && vh && info.w && info.h) {
+    const s = Math.min(vw / info.w, vh / info.h), cw = info.w * s, ch = info.h * s;
+    crop = { x: (vw - cw) / 2 / vw, y: (vh - ch) / 2 / vh, w: cw / vw, h: ch / vh };
+  }
+  let fw = sw, fh = sw / aspect; if (fh > sh) { fh = sh; fw = sh * aspect; }
+  Object.assign(frame.style, { width: fw + 'px', height: fh + 'px', left: (sw - fw) / 2 + 'px', top: (sh - fh) / 2 + 'px' });
+  const W = fw / crop.w, H = fh / crop.h;
+  Object.assign(v.style, { width: W + 'px', height: H + 'px', left: (-crop.x * W) + 'px', top: (-crop.y * H) + 'px' });
+}
+window.addEventListener('resize', layout);
+v.addEventListener('loadedmetadata', layout);
+v.addEventListener('resize', () => { layout(); refreshScreen(); });
+if (window.ResizeObserver) new ResizeObserver(layout).observe(stage);
+function norm(cx, cy) { const r = frame.getBoundingClientRect(); return { x: clamp((cx - r.left) / r.width), y: clamp((cy - r.top) / r.height) }; }
+const onScreen = e => live && !e.target.closest('.sheet,.layer,#call');
+
+/* ---------- touch / mouse → taps and swipes ---------- */
+let g = null, wheelAcc = 0, wheelPos = null, wheelT = 0;
+stage.addEventListener('contextmenu', e => e.preventDefault());
+stage.addEventListener('pointerdown', e => {
+  if (!onScreen(e)) return;
+  if (e.button === 2) { send({ t: 'key', k: 'back' }); return; }
+  if (e.button === 1) { send({ t: 'key', k: 'home' }); return; }
+  if (g) return;
+  stage.setPointerCapture(e.pointerId);
+  const n = norm(e.clientX, e.clientY);
+  g = { id: e.pointerId, t0: performance.now(), sx: e.clientX, sy: e.clientY, pts: [[r4(n.x), r4(n.y)]], moved: false, lt: 0 };
+});
+stage.addEventListener('pointermove', e => {
+  if (!g || g.id !== e.pointerId) return;
+  if (Math.hypot(e.clientX - g.sx, e.clientY - g.sy) > 6) g.moved = true;
+  const now = performance.now();
+  if (now - g.lt > 16) { g.lt = now; const n = norm(e.clientX, e.clientY); g.pts.push([r4(n.x), r4(n.y)]); }
+});
+const up = e => {
+  if (!g || g.id !== e.pointerId) return;
+  const d = performance.now() - g.t0, n = norm(e.clientX, e.clientY);
+  if (!g.moved) send(d > 480 ? { t: 'long', x: r4(n.x), y: r4(n.y), d: Math.round(d) } : { t: 'tap', x: r4(n.x), y: r4(n.y) });
+  else {
+    g.pts.push([r4(n.x), r4(n.y)]);
+    let pts = g.pts; if (pts.length > 40) { const step = pts.length / 40; pts = Array.from({ length: 40 }, (_, i) => pts[Math.floor(i * step)]); pts.push(g.pts[g.pts.length - 1]); }
+    send({ t: 'swipe', pts, d: Math.round(clamp(d, 80, 4000)) });
+  }
+  g = null;
+};
+stage.addEventListener('pointerup', up);
+stage.addEventListener('pointercancel', up);
+stage.addEventListener('wheel', e => {
+  if (!onScreen(e)) return;
+  e.preventDefault();
+  let dy = e.deltaY; if (e.deltaMode === 1) dy *= 16;
+  wheelAcc += dy; wheelPos = norm(e.clientX, e.clientY);
+  clearTimeout(wheelT);
+  wheelT = setTimeout(() => {
+    const r = frame.getBoundingClientRect(), k = clamp(wheelAcc / r.height * 1.4, -0.45, 0.45), p = wheelPos;
+    send({ t: 'swipe', pts: [[r4(p.x), r4(p.y)], [r4(p.x), r4(clamp(p.y - k, 0.02, 0.98))]], d: 200 }); wheelAcc = 0;
+  }, 80);
+}, { passive: false });
+
+/* ---------- keyboard: type straight into the phone ---------- */
+const typingHere = () => { const a = document.activeElement; return a && (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA') && a.id !== 'kbd'; };
+window.addEventListener('keydown', e => {
+  if (!live || typingHere()) return;
+  if ((e.metaKey || e.ctrlKey) && e.code === 'KeyV') return; // handled by paste
+  if (e.metaKey || e.ctrlKey) return;
+  if (e.key === 'Escape') { if (!$('sheetNotif').classList.contains('hidden') || !$('sheetCall').classList.contains('hidden') || !$('sheetMsg').classList.contains('hidden')) { closeSheets(); return; } send({ t: 'key', k: 'back' }); e.preventDefault(); return; }
+  if (e.key === 'Backspace') { send({ t: 'bksp' }); e.preventDefault(); return; }
+  if (e.key === 'Enter') { send({ t: 'enter' }); e.preventDefault(); return; }
+  if (e.key.length === 1) { send({ t: 'text', s: e.key }); e.preventDefault(); }
+});
+document.addEventListener('paste', e => {
+  if (!live || typingHere()) return;
+  const s = (e.clipboardData || window.clipboardData).getData('text'); if (!s) return;
+  e.preventDefault(); send({ t: 'paste', s }); toast('Pasted on your phone');
+});
+
+/* ---------- files ---------- */
+const CHUNK = 16 * 1024;
+let fileQueue = [], sendingFile = false, inFile = null;
+$('filePick').onchange = e => { queueFiles(e.target.files); e.target.value = ''; };
+document.addEventListener('dragover', e => { e.preventDefault(); if (live) $('drop').classList.remove('hidden'); });
+document.addEventListener('dragleave', e => { if (!e.relatedTarget) $('drop').classList.add('hidden'); });
+document.addEventListener('drop', e => { e.preventDefault(); $('drop').classList.add('hidden'); queueFiles(e.dataTransfer.files); });
+function queueFiles(list) { if (!fch || fch.readyState !== 'open') return toast('Your phone isn’t connected'); fileQueue.push(...Array.from(list || [])); if (!sendingFile) nextFile(); }
+function readChunk(blob) { return blob.arrayBuffer ? blob.arrayBuffer() : new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = () => rej(r.error); r.readAsArrayBuffer(blob); }); }
+function waitDrain() { return new Promise(res => { if (fch.bufferedAmount < 1024 * 1024) return res(); const h = () => { fch.removeEventListener('bufferedamountlow', h); res(); }; fch.addEventListener('bufferedamountlow', h); }); }
+async function nextFile() {
+  const f = fileQueue.shift(); if (!f) { sendingFile = false; return; }
+  sendingFile = true;
+  const id = rand(8);
+  try {
+    fch.send(JSON.stringify({ t: 'fs', id, name: f.name, size: f.size, mime: f.type || 'application/octet-stream' }));
+    let off = 0, lastPct = -1;
+    while (off < f.size) {
+      await waitDrain();
+      if (!fch || fch.readyState !== 'open') throw new Error('closed');
+      const buf = await readChunk(f.slice(off, off + CHUNK));
+      fch.send(buf); off += buf.byteLength;
+      const pct = Math.floor(off / f.size * 100); if (pct !== lastPct && pct % 10 === 0) { lastPct = pct; toast(`Sending ${f.name} — ${pct}%`, 4000); }
+    }
+    fch.send(JSON.stringify({ t: 'fe', id }));
+  } catch (e) { toast('File transfer stopped'); fileQueue = []; sendingFile = false; return; }
+  nextFile();
+}
+function onFileMsg(e) {
+  if (typeof e.data !== 'string') { if (inFile) ld.send('file:chunk', { id: inFile, data: new Uint8Array(e.data) }); return; }
+  let m; try { m = JSON.parse(e.data); } catch (_) { return; }
+  if (m.t === 'fd') toast(m.ok ? 'Saved on your phone in ' + (m.where || 'Downloads') : 'Your phone could not save the file', 4000);
+  else if (m.t === 'fs') { if (inFile) ld.send('file:end', { id: inFile, ok: false }); inFile = m.id; ld.send('file:start', { id: m.id, name: m.name, size: m.size }); toast('Receiving ' + m.name + '…'); }
+  else if (m.t === 'fe' && inFile === m.id) { ld.send('file:end', { id: m.id, ok: true }); inFile = null; }
+}
+ld.on('file:done', d => { if (d.ok) toast('Saved to Downloads/LinkDesk'); if (fch && fch.readyState === 'open') fch.send(JSON.stringify({ t: 'fd', id: d.id, ok: d.ok, where: d.where })); });
+
+/* ---------- messages from the Mac app ---------- */
+ld.on('phone:visible', vis => {
+  visible = !!vis;
+  if (live) { send({ t: 'mirror', on: visible }); refreshScreen(); }
+  else if (visible && S.phone) { retryDelay = 3000; tryLink(); if (!connecting) showLayer('state', 'Connecting…', '', { spin: true }); }
+  if (!S.phone) showLayer('pair');
+});
+ld.on('phone:notif-reply', d => send({ t: 'notif-reply', key: d.key, text: d.text }));
+ld.on('phone:notif-open', d => send({ t: 'notif-open', key: d.key }));
+ld.on('phone:call-action', a => send({ t: a === 'answer' ? 'call-answer' : 'call-end' }));
+ld.on('phone:clip', s => { if (live && S.clipSync) send({ t: 'clip', s }); });
+ld.on('phone:cmd', async c => {
+  if (c === 'forget') { send({ t: 'unpair' }); setTimeout(() => { cleanup(); connecting = false; S.phone = null; showLayer('pair'); setStatus('unpaired', 'Not paired'); }, 200); }
+  else if (c === 'reconnect') { retryDelay = 3000; if (!live) tryLink(); }
+  else if (c === 'settings') { const n = await ld.invoke('pair:get'); S.clipSync = n.clipSync; S.notifs = n.notifs; S.macName = n.macName; }
+});
+window.addEventListener('online', () => { retryDelay = 3000; if (!live) tryLink(); });
+
+/* ---------- start ---------- */
+(async () => {
+  S = await ld.invoke('pair:get');
+  renderNotifs();
+  layout();
+  if (S.phone) { setStatus('connecting', 'Connecting…'); showLayer('state', 'Connecting…', '', { spin: true }); tryLink(); }
+  else { setStatus('unpaired', 'Not paired'); showLayer('pair'); }
+})();
+}
+</script>
+</body>
+</html>

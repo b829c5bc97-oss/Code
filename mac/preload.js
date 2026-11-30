@@ -2,9 +2,10 @@
 // Safe bridge between the LinkDesk window (host.html) and the main process.
 const { contextBridge, ipcRenderer } = require('electron');
 
-const SEND = ['input', 'paste', 'clip', 'file:start', 'file:chunk', 'file:end', 'session', 'perms:fix', 'relaunch', 'open-controller', 'copy'];
-const INVOKE = ['settings:get', 'settings:set', 'screen:size', 'perms'];
-const ON = ['file:done', 'cmd'];
+const SEND = ['input', 'paste', 'clip', 'file:start', 'file:chunk', 'file:end', 'session', 'perms:fix', 'relaunch', 'open-controller', 'copy',
+  'open-phone', 'phone:forget', 'phone:hide', 'phone:ontop', 'phone:aspect', 'phone:status', 'phone:notify', 'phone:call', 'clip:set'];
+const INVOKE = ['settings:get', 'settings:set', 'screen:size', 'perms', 'pair:get', 'pair:save', 'pair:forget', 'phone:status:get'];
+const ON = ['file:done', 'cmd', 'phone-status', 'phone:visible', 'phone:notif-reply', 'phone:notif-open', 'phone:call-action', 'phone:clip', 'phone:cmd'];
 
 contextBridge.exposeInMainWorld('ld', {
   send: (ch, data) => { if (SEND.includes(ch)) ipcRenderer.send(ch, data); },

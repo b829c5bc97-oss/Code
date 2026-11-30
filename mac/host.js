@@ -252,6 +252,29 @@ function endSession(notify) {
 
 ld.on('cmd', c => { if (c === 'disconnect') endSession(true); });
 
+/* ------------------------------------------------------------------ your phone */
+let forgetArmed = 0;
+function confirmForget() {
+  // Two clicks within 4 s, so a phone is never removed by accident (no dialogs in this window).
+  if (Date.now() - forgetArmed < 4000) return true;
+  forgetArmed = Date.now(); $('phForget').textContent = 'Click again to remove';
+  setTimeout(() => { $('phForget').textContent = 'Remove'; }, 4000);
+  return false;
+}
+function renderPhone(st) {
+  st = st || {};
+  const paired = !!st.paired;
+  $('phName').textContent = paired ? (st.name || 'Your phone') : 'No phone yet';
+  const label = !paired ? 'Pair once — then it connects by itself'
+    : st.state === 'connected' ? 'Connected' + (st.bat != null ? ' · battery ' + st.bat + '%' : '')
+    : st.state === 'connecting' ? 'Connecting…'
+    : (st.text || 'Not connected — is LinkDesk on on the phone?');
+  $('phState').textContent = label;
+  $('phState').style.color = paired && st.state === 'connected' ? 'var(--ok)' : '';
+  $('phOpen').textContent = paired ? 'Open phone' : 'Pair phone';
+  $('phForget').classList.toggle('hidden', !paired);
+}
+
 /* ------------------------------------------------------------------ UI wiring */
 async function init() {
   S = await ld.invoke('settings:get');
@@ -279,6 +302,14 @@ async function init() {
   $('fixAx').onclick = () => { ld.send('perms:fix', 'ax'); $('permHelp').classList.remove('hidden'); };
   $('restart').onclick = () => ld.send('relaunch');
   $('openCtrl').onclick = () => ld.send('open-controller');
+  $('optNotifs').checked = S.notifs !== false;
+  $('optClip').checked = S.clipSync !== false;
+  $('optNotifs').onchange = async e => { S = await ld.invoke('settings:set', { notifs: e.target.checked }); };
+  $('optClip').onchange = async e => { S = await ld.invoke('settings:set', { clipSync: e.target.checked }); };
+  $('phOpen').onclick = () => ld.send('open-phone');
+  $('phForget').onclick = () => { if (confirmForget()) ld.send('phone:forget'); };
+  ld.on('phone-status', renderPhone);
+  renderPhone(await ld.invoke('phone:status:get'));
   $('optAwake').onchange = async e => { S = await ld.invoke('settings:set', { keepAwake: e.target.checked }); };
   $('optLogin').onchange = async e => { S = await ld.invoke('settings:set', { openAtLogin: e.target.checked }); };
   $('saveAdv').onclick = async () => {

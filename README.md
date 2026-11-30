@@ -11,6 +11,16 @@ Use your Android phone from your Mac, and your Mac from your phone — from anyw
 | `web/controller.html` | The shared remote-screen page. Used inside both apps, and works in any browser too. |
 | `tools/` | `build-mac.sh` and `build-android.sh` — build everything on a Mac. Tools are downloaded into `.tools/` inside this folder; results go to `out/`. |
 
+## What's new in v2 (iPhone-Mirroring style)
+
+- **Pair once:** Mac → *Pair phone* → type the phone's ID + PIN. After that the Mac reconnects by itself with a secret key (no PIN).
+- **Phone window:** phone-shaped window on the Mac (⌥⌘P or the ⇄ menu). The screen streams only while it's open.
+- **Notifications:** phone notifications appear on the Mac; reply to WhatsApp/SMS from the banner or the 🔔 sheet; click to open on the phone.
+- **Calls:** incoming calls show with Answer/Decline; dial and search contacts from 📞 (voice stays on the phone — Android blocks call audio for apps).
+- **WhatsApp:** 💬 composes a message to any number/contact and sends it automatically.
+- **Files & clipboard:** drop files on the phone window; *Share → LinkDesk → Mac* on the phone; copying on the Mac makes it pasteable on the phone.
+- **Phone app:** setup checklist (Control, Notifications, Calls & contacts, Keep running), paired Macs list, auto-start on boot, “let my Mac start screen sharing”.
+
 ## Using it
 
 **Mac → phone:** on the phone open LinkDesk → *Allow control* → *Start sharing*. On the Mac open LinkDesk → *Control your phone* → type the phone's ID and PIN.
@@ -31,7 +41,11 @@ Control channel (`ctl`, JSON): Android host — `tap`, `long`, `swipe{pts,d}`, `
 
 File channel (`file`): `fs{id,name,size,mime}`, binary 16 KB chunks, `fe{id}`; host replies `fd{id,ok,where}`.
 
+v2 additions — auth `mode:'key'` with `did` (denied `why:'unpaired'` if the phone removed that Mac). Control: controller → phone `mirror{on}`, `sub{notif}`, `pair-req{did,name}`, `unpair`, `notif-reply{key,text}`, `notif-action{key,i}`, `notif-open{key}`, `notif-dismiss{key}`, `call-answer`, `call-end`, `dial{number}`, `contacts{q}`, `wa{number,text,send}`, `launch{pkg}`; phone → controller `mirror{state:on|off|asking|denied}`, `paired{key,id,name}`, `notif{…}`, `notif-snapshot{items}`, `notif-removed{key}`, `notif-replied`, `call{state,name}`, `contacts{items}`, `clip-to-mac{s}`. The file channel works both ways. All signalling messages travel inside PeerJS-style `CANDIDATE` messages (field `ld`), because the public server drops anything else.
+
 ## Known limits
+
+- Call audio can't be sent to the Mac (Android blocks it for all apps); answer from the Mac and talk on the phone or earbuds.
 
 - Banking apps, password fields and some video apps show black (Android blocks capturing them).
 - Some apps (games, a few custom keyboards) ignore typed text from Accessibility — use 📋 to paste instead.

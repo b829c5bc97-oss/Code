@@ -6,7 +6,7 @@
 
 const {
   app, BrowserWindow, Tray, Menu, nativeImage, ipcMain, desktopCapturer, session, screen,
-  powerSaveBlocker, clipboard, shell, systemPreferences, Notification
+  powerSaveBlocker, clipboard, shell, systemPreferences, Notification, globalShortcut
 } = require('electron');
 const path = require('path');
 const fs = require('fs');
@@ -17,6 +17,12 @@ const { spawn, execFileSync } = require('child_process');
 if (!app.requestSingleInstanceLock()) { app.quit(); process.exit(0); }
 
 let hostWin = null;
+let phoneWin = null;
+let phoneStatus = { state: 'unpaired', text: '', name: '', bat: null };
+let phoneAspect = null;
+let lastClip = '';
+let callNote = null;
+const liveNotes = new Map();
 let tray = null;
 let helper = null;
 let settings = null;
@@ -50,6 +56,9 @@ function loadSettings() {
   if (typeof s.openAtLogin !== 'boolean') s.openAtLogin = false;
   if (!s.turn || typeof s.turn !== 'object') s.turn = { urls: '', username: '', credential: '' };
   if (!s.name) s.name = computerName();
+  if (s.phone && !(s.phone.id && s.phone.key)) s.phone = null;
+  if (typeof s.clipSync !== 'boolean') s.clipSync = true;
+  if (typeof s.notifs !== 'boolean') s.notifs = true;
   settings = s;
   saveSettings();
 }
@@ -130,16 +139,71 @@ function openController() {
   w.on('closed', () => ctrlWins.delete(w));
 }
 
+// ------------------------------------------------------------------ phone window (mirroring)
+
+const PRELOAD = () => path.join(__dirname, 'preload.js');
+const CHROME = { w: 32, h: 84 }; // window margin + bezel + top bar + nav bar around the phone screen
+
+function createPhoneWindow() {
+  if (phoneWin) return phoneWin;
+  const wa = screen.getPrimaryDisplay().workArea;
+  const h = Math.min(760, wa.height - 80);
+  const w = Math.round((h - CHROME.h) * 0.45 + CHROME.w);
+  phoneWin = new BrowserWindow({
+    width: w, height: h, x: wa.x + wa.width - w - 40, y: wa.y + 40,
+    minWidth: 220, minHeight: 380, frame: false, transparent: true, backgroundColor: '#00000000',
+    hasShadow: false, resizable: true, fullscreenable: false, maximizable: false, show: false, title: 'Phone',
+    webPreferences: { preload: PRELOAD(), backgroundThrottling: false, contextIsolation: true, nodeIntegration: false, sandbox: true }
+  });
+  phoneWin.loadFile('phone.html');
+  const vis = v => { if (phoneWin && !phoneWin.isDestroyed()) phoneWin.webContents.send('phone:visible', v); };
+  phoneWin.on('show', () => vis(true));
+  phoneWin.on('restore', () => vis(true));
+  phoneWin.on('hide', () => vis(false));
+  phoneWin.on('minimize', () => vis(false));
+  phoneWin.webContents.on('did-finish-load', () => vis(phoneWin.isVisible() && !phoneWin.isMinimized()));
+  phoneWin.on('close', e => { if (!quitting) { e.preventDefault(); phoneWin.hide(); } });
+  if (phoneAspect) applyAspect(phoneAspect);
+  return phoneWin;
+}
+
+function showPhone() {
+  createPhoneWindow();
+  if (phoneWin.isMinimized()) phoneWin.restore();
+  phoneWin.show();
+  phoneWin.focus();
+}
+
+function togglePhone() {
+  if (phoneWin && phoneWin.isVisible() && phoneWin.isFocused()) phoneWin.hide(); else showPhone();
+}
+
+function applyAspect(a) {
+  if (!phoneWin || !a || !a.w || !a.h) return;
+  const ratio = a.w / a.h;
+  phoneWin.setAspectRatio(ratio, { width: CHROME.w, height: CHROME.h });
+  const [, h] = phoneWin.getSize();
+  const w = Math.round((h - CHROME.h) * ratio + CHROME.w);
+  phoneWin.setSize(Math.max(220, w), h);
+}
+
 function updateTray() {
   if (!tray) return;
-  tray.setTitle(sessionActive ? ' ⇄ ● ' : ' ⇄ ');
+  const phoneOn = phoneStatus.state === 'connected';
+  tray.setTitle(sessionActive ? ' ⇄ ● ' : phoneOn ? ' ⇄ 📱 ' : ' ⇄ ');
   tray.setToolTip(sessionActive ? `LinkDesk — controlled by ${sessionName}` : `LinkDesk — ID ${fmtId(settings.deviceId)}`);
-  const items = [
-    { label: sessionActive ? `Controlled by ${sessionName}` : `This Mac: ${fmtId(settings.deviceId)}`, enabled: false },
-    { label: 'Show LinkDesk', click: showHost },
-    { label: 'Control a phone or computer…', click: openController },
-    { type: 'separator' }
-  ];
+  const items = [];
+  if (settings.phone) {
+    items.push({ label: `Open ${settings.phone.name || 'phone'}`, accelerator: 'Alt+Command+P', click: showPhone });
+    items.push({ label: phoneOn ? `  Connected${phoneStatus.bat != null ? ' · ' + phoneStatus.bat + '%' : ''}` : '  ' + (phoneStatus.text || 'Not connected'), enabled: false });
+  } else {
+    items.push({ label: 'Pair your phone…', click: showPhone });
+  }
+  items.push({ type: 'separator' });
+  items.push({ label: sessionActive ? `This Mac is controlled by ${sessionName}` : `This Mac: ${fmtId(settings.deviceId)}`, enabled: false });
+  items.push({ label: 'Show LinkDesk', click: showHost });
+  items.push({ label: 'Control another phone or computer…', click: openController });
+  items.push({ type: 'separator' });
   if (sessionActive) items.push({ label: 'Disconnect', click: () => hostWin && hostWin.webContents.send('cmd', 'disconnect') });
   items.push({ label: 'Quit LinkDesk', click: () => { quitting = true; app.quit(); } });
   tray.setContextMenu(Menu.buildFromTemplate(items));
@@ -159,6 +223,8 @@ ipcMain.handle('settings:set', (_e, patch) => {
   if (typeof patch.name === 'string' && patch.name.trim()) settings.name = patch.name.trim().slice(0, 60);
   if (typeof patch.keepAwake === 'boolean') settings.keepAwake = patch.keepAwake;
   if (typeof patch.openAtLogin === 'boolean') settings.openAtLogin = patch.openAtLogin;
+  if (typeof patch.clipSync === 'boolean') settings.clipSync = patch.clipSync;
+  if (typeof patch.notifs === 'boolean') settings.notifs = patch.notifs;
   if (patch.turn && typeof patch.turn === 'object') {
     settings.turn = {
       urls: String(patch.turn.urls || '').trim(),
@@ -170,7 +236,84 @@ ipcMain.handle('settings:set', (_e, patch) => {
   applyKeepAwake();
   applyLoginItem();
   updateTray();
+  if (phoneWin && !phoneWin.isDestroyed()) phoneWin.webContents.send('phone:cmd', 'settings');
   return { ...settings, version: app.getVersion() };
+});
+
+// --- phone window
+const phoneInfo = () => ({ phone: settings.phone, did: settings.deviceId, macName: settings.name, clipSync: settings.clipSync, notifs: settings.notifs });
+ipcMain.handle('pair:get', () => phoneInfo());
+ipcMain.handle('pair:save', (_e, p) => {
+  if (!p || !/^\d{9}$/.test(String(p.id)) || typeof p.key !== 'string' || p.key.length < 16) return false;
+  settings.phone = { id: String(p.id), name: String(p.name || 'Phone').slice(0, 60), key: p.key };
+  saveSettings();
+  updateTray();
+  if (hostWin && !hostWin.isDestroyed()) hostWin.webContents.send('phone-status', { ...phoneStatus, paired: true, name: settings.phone.name });
+  return true;
+});
+ipcMain.handle('pair:forget', () => {
+  settings.phone = null;
+  saveSettings();
+  updateTray();
+  if (hostWin && !hostWin.isDestroyed()) hostWin.webContents.send('phone-status', { state: 'unpaired', paired: false });
+  return true;
+});
+ipcMain.handle('phone:status:get', () => ({ ...phoneStatus, paired: !!settings.phone, name: settings.phone ? settings.phone.name : '' }));
+ipcMain.on('phone:forget', () => {
+  if (phoneWin && !phoneWin.isDestroyed()) phoneWin.webContents.send('phone:cmd', 'forget');
+  settings.phone = null;
+  saveSettings();
+  phoneStatus = { state: 'unpaired', text: '', name: '', bat: null };
+  updateTray();
+  if (hostWin && !hostWin.isDestroyed()) hostWin.webContents.send('phone-status', { state: 'unpaired', paired: false });
+});
+ipcMain.on('open-phone', () => showPhone());
+ipcMain.on('phone:hide', () => { if (phoneWin) phoneWin.hide(); });
+ipcMain.on('phone:ontop', (_e, on) => { if (phoneWin) phoneWin.setAlwaysOnTop(!!on, 'floating'); });
+ipcMain.on('phone:aspect', (_e, a) => {
+  if (!a || !(a.w > 0) || !(a.h > 0)) return;
+  if (phoneAspect && phoneAspect.w === a.w && phoneAspect.h === a.h) return;
+  phoneAspect = { w: a.w, h: a.h };
+  applyAspect(phoneAspect);
+});
+ipcMain.on('phone:status', (_e, d) => {
+  if (!d) return;
+  phoneStatus = { state: String(d.state || ''), text: String(d.text || ''), name: String(d.name || ''), bat: typeof d.bat === 'number' ? d.bat : null };
+  updateTray();
+  if (hostWin && !hostWin.isDestroyed()) hostWin.webContents.send('phone-status', { ...phoneStatus, paired: !!settings.phone, name: settings.phone ? settings.phone.name : '' });
+});
+ipcMain.on('phone:notify', (_e, n) => {
+  if (!n || !Notification.isSupported()) return;
+  let icon;
+  try { if (n.icon) icon = nativeImage.createFromDataURL('data:image/png;base64,' + n.icon); } catch (err) {}
+  const note = new Notification({
+    title: String(n.title || n.app || 'Phone'), subtitle: n.title ? String(n.app || '') : '', body: String(n.text || ''),
+    hasReply: !!n.reply, replyPlaceholder: 'Reply…', icon, silent: false
+  });
+  const key = String(n.key);
+  note.on('reply', (_ev, reply) => { if (phoneWin && reply) phoneWin.webContents.send('phone:notif-reply', { key, text: reply }); });
+  note.on('click', () => { showPhone(); if (phoneWin) phoneWin.webContents.send('phone:notif-open', { key }); });
+  note.on('close', () => liveNotes.delete(key));
+  liveNotes.set(key, note);
+  if (liveNotes.size > 40) liveNotes.delete(liveNotes.keys().next().value);
+  note.show();
+});
+ipcMain.on('phone:call', (_e, c) => {
+  if (callNote) { try { callNote.close(); } catch (err) {} callNote = null; }
+  if (c && c.state === 'ringing' && Notification.isSupported()) {
+    callNote = new Notification({
+      title: String(c.name || 'Incoming call'), subtitle: 'Your phone is ringing', body: 'Answer here, then talk on your phone or earbuds.',
+      actions: [{ type: 'button', text: 'Answer' }, { type: 'button', text: 'Decline' }], closeButtonText: 'Ignore', silent: false
+    });
+    callNote.on('action', (_ev, i) => { if (phoneWin) phoneWin.webContents.send('phone:call-action', i === 0 ? 'answer' : 'decline'); });
+    callNote.on('click', showPhone);
+    callNote.show();
+  }
+});
+ipcMain.on('clip:set', (_e, s) => {
+  if (typeof s !== 'string') return;
+  lastClip = s;
+  clipboard.writeText(s);
 });
 
 ipcMain.handle('screen:size', () => {
@@ -263,6 +406,7 @@ ipcMain.on('file:end', (e, d) => {
     const ok = d.ok !== false && !f.failed;
     if (!ok) { fs.unlink(f.target, () => {}); }
     else notify('File received', `${path.basename(f.target)} — saved in Downloads/LinkDesk`);
+    if (ok && sender !== (hostWin && hostWin.webContents)) shell.showItemInFolder(f.target);
     if (!sender.isDestroyed()) sender.send('file:done', { id: d.id, ok, where: ok ? 'Downloads/LinkDesk' : '' });
   });
 });
@@ -274,7 +418,10 @@ app.whenReady().then(() => {
   Menu.setApplicationMenu(Menu.buildFromTemplate([
     { role: 'appMenu' },
     { role: 'editMenu' },
-    { label: 'Remote', submenu: [{ label: 'Control a phone or computer…', accelerator: 'CmdOrCtrl+N', click: openController }] },
+    { label: 'Phone', submenu: [
+      { label: 'Open phone', accelerator: 'Alt+Command+P', click: showPhone },
+      { label: 'Control another phone or computer…', accelerator: 'CmdOrCtrl+N', click: openController }
+    ] },
     { role: 'windowMenu' }
   ]));
 
@@ -288,8 +435,20 @@ app.whenReady().then(() => {
   });
 
   createHostWindow();
+  if (settings.phone) createPhoneWindow(); // stays hidden; keeps the phone linked for notifications & calls
   tray = new Tray(nativeImage.createEmpty());
   updateTray();
+  try { globalShortcut.register('Alt+Command+P', togglePhone); } catch (e) {}
+
+  // Clipboard: copying on the Mac makes it ready to paste on the phone.
+  lastClip = clipboard.readText() || '';
+  setInterval(() => {
+    let t = '';
+    try { t = clipboard.readText() || ''; } catch (e) { return; }
+    if (!t || t === lastClip || t.length > 100000) return;
+    lastClip = t;
+    if (settings.clipSync && settings.phone && phoneWin && !phoneWin.isDestroyed()) phoneWin.webContents.send('phone:clip', t);
+  }, 1500);
   startHelper();
   applyKeepAwake();
   applyLoginItem();
@@ -304,4 +463,7 @@ app.on('second-instance', showHost);
 app.on('activate', showHost);
 app.on('before-quit', () => { quitting = true; });
 app.on('window-all-closed', () => { /* keep running in the menu bar */ });
-app.on('will-quit', () => { if (helper) { try { helper.stdin.end(); } catch (e) {} } });
+app.on('will-quit', () => {
+  try { globalShortcut.unregisterAll(); } catch (e) {}
+  if (helper) { try { helper.stdin.end(); } catch (e) {} }
+});
