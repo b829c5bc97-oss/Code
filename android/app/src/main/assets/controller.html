@@ -464,7 +464,6 @@ function onCtl(e) {
     else if (m.state === 'off') showOverlay('Screen sharing stopped on the phone.', false);
   }
 }
-v.addEventListener('resize', () => { if (sessionLive && v.videoWidth && pc && pc.connectionState === 'connected') hideOverlay(); });
 
 /* ---------- layout: fit the real screen area into the stage, crop letterbox ---------- */
 const v = $('v'), frame = $('frame'), stage = $('stage');
@@ -487,6 +486,7 @@ function layout() {
 }
 window.addEventListener('resize', layout);
 v.addEventListener('loadedmetadata', layout); v.addEventListener('resize', layout);
+v.addEventListener('resize', () => { if (sessionLive && v.videoWidth && pc && pc.connectionState === 'connected') hideOverlay(); });
 if (window.ResizeObserver) new ResizeObserver(layout).observe(stage);
 
 function norm(cx, cy) { const r = frame.getBoundingClientRect(); return { x: clamp((cx - r.left) / r.width), y: clamp((cy - r.top) / r.height) }; }
