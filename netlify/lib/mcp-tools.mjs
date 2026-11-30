@@ -102,16 +102,16 @@ const POST_FIELDS = {
   note: { type: "string", description: "Private note shown in Social HQ." },
   music: {
     type: "object",
-    description: "A song for a one-video post. mode \"instagram\" = a song or trending sound from Instagram's own library (find it with search_instagram_songs; famous songs are under type original_sound), added by Instagram to the Reel automatically at posting, so nobody has to add it by hand; set type \"original_sound\" for a trending sound; music_volume/voice_volume 0–1 set the song and the video's own sound (default 0.4 and 1); Instagram picks where the song starts, and other platforms in the post get the video without it. mode \"mix\" mixes a song file into the video before posting (works on Instagram, Facebook and YouTube) from start_sec; give song_url (MP3/M4A/WAV or a video link, Google Drive/Dropbox ok) or song_media_id. Only use songs Pratham may use (royalty-free or his own): popular film/pop songs mixed into the file can get the reel muted or blocked. mode \"app\" = use a song from Instagram's own library: Instagram can't take those through any app, so at post time Pratham gets a reminder with the video, caption, song name and part to add in the Instagram app (other platforms still post automatically, without the song). mode \"none\" removes the song.",
+    description: "A song for a one-video post. mode \"instagram\" = a song or trending sound from Instagram's own library (find it with search_instagram_songs; famous songs are under type original_sound), added by Instagram to the Reel automatically at posting, so nobody has to add it by hand; set type \"original_sound\" for a trending sound; music_volume/voice_volume 0–1 set the song and the video's own sound (default 0.4 and 1); Instagram picks where the song starts, and other platforms in the post get the video without it. mode \"mix\" mixes a song file into the video before posting (works on Instagram, Facebook and YouTube) from start_sec; give song_url (MP3/M4A/WAV or a video link, Google Drive/Dropbox ok) or song_media_id. Only use songs Pratham may use (royalty-free or his own): popular film/pop songs mixed into the file can get the reel muted or blocked. mode \"app\" = name any song (\"Title – Artist\"; put backups in part, e.g. \"Backup: November – Past Day\"): at posting time Social HQ finds it in Instagram's library itself (songs and trending sounds, then another clean version of the same song such as a cover or piano version) and posts the Reel with it automatically, with the song replacing the video's sound unless voice_volume > 0. Instagram picks which part plays (apps can't choose the start). Only if no version is found does Pratham get a reminder to add it in the Instagram app. Other platforms in the post go out without the song. mode \"none\" removes the song.",
     properties: {
       mode: { type: "string", enum: ["instagram", "mix", "app", "none"] },
       audio_id: { type: "string", description: "instagram mode: audio id from search_instagram_songs." },
       type: { type: "string", enum: ["music", "original_sound"], description: "instagram mode: music (library song) or original_sound (trending sound), the same type you searched." },
       song_url: { type: "string", description: "mix: link to the song file." },
       song_media_id: { type: "string", description: "mix: id of a song already in Social HQ (from inbox_files or import_link)." },
-      name: { type: "string", description: "Song name (needed for app mode, e.g. 'Kesariya – Arijit Singh')." },
+      name: { type: "string", description: "Song name (needed for app mode), as 'Title – Artist', e.g. 'Last Christmas – Wham!'." },
       start_sec: { type: "number", description: "Second of the song to start from (the part to use)." },
-      part: { type: "string", description: "app mode: which part to pick in Instagram, e.g. 'from 0:45 (chorus)'." },
+      part: { type: "string", description: "app mode: backups as 'Backup: Title – Artist', and the part to pick if it has to be added by hand, e.g. 'from 0:45 (chorus)'." },
       music_volume: { type: "number", description: "Song loudness. mix: 0–2 (default 0.7). instagram: 0–1 (default 0.4; 1 when the song should replace the video's sound)." },
       voice_volume: { type: "number", description: "The video's own sound. mix: 0–2 (default 1). instagram: 0–1 (default 1). 0 = song only." },
       duck: { type: "boolean", description: "mix: lower the song while someone talks (default true)." },
@@ -129,7 +129,7 @@ async function buildMusic(m) {
   }
   let mediaId = clean(m.song_media_id, 60);
   if (m.mode === "mix" && !mediaId && m.song_url) mediaId = (await importFromLink(String(m.song_url))).id;
-  return { mode: m.mode, mediaId, name: m.name, startSec: m.start_sec, part: m.part, musicVol: m.music_volume, voiceVol: m.voice_volume, duck: m.duck, fade: m.fade };
+  return { mode: m.mode, mediaId, name: m.name, startSec: m.start_sec, part: m.part, musicVol: m.music_volume, voiceVol: m.voice_volume, duck: m.duck, fade: m.fade, keepVoice: m.mode === "app" && Number(m.voice_volume) > 0 };
 }
 
 export const TOOLS = [

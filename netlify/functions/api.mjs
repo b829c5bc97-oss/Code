@@ -647,6 +647,12 @@ route("POST", "/api/music/instagram/check", async ({ req, context }) => {
   if (account.platform !== "instagram") throw new HttpError(400, "Use an Instagram account.");
   const video = await mediaMeta(String(body.videoId || ""));
   let music = body.audioId ? { audioId: String(body.audioId), audioVol: 100, videoVol: 0 } : null;
+  if (!music && body.songName) {
+    // What Social HQ would attach at posting time for a song named by hand ("add it in Instagram").
+    const { findNamedSong } = await import("../lib/music.mjs");
+    music = await findNamedSong({ name: String(body.songName), part: String(body.part || ""), search: async (type, q) => (await p.searchAudio({ settings, account, type, q })).items });
+    if (!music) return json({ ok: false, found: false, reason: `"${body.songName}" isn't in Instagram's library for apps.` });
+  }
   if (!music) {
     const { pickAutoSong } = await import("../lib/music.mjs");
     music = await pickAutoSong({ post: { caption: String(body.caption || "") }, auto: account.defaults?.autoSong || { words: "christmas" }, search: async (w) => (await p.searchAudio({ settings, account, type: "music", q: w })).items });
@@ -654,7 +660,7 @@ route("POST", "/api/music/instagram/check", async ({ req, context }) => {
   }
   const { makeCtx } = await import("../lib/jobs.mjs");
   const r = await p.checkSong({ settings, account, ctx: makeCtx(siteUrl(req, context)), videoId: video.id, music });
-  return json({ ...r, song: { id: music.audioId, name: music.name, artist: music.artist } });
+  return json({ ...r, found: true, song: { id: music.audioId, name: music.name, artist: music.artist, kind: music.kind, seconds: Math.round((music.durationMs || 0) / 1000), otherVersion: !!music.otherVersion, asked: music.asked } });
 });
 // Makes the final video with the song mixed in, so it can be played back before scheduling.
 // Posting reuses it if the settings haven't changed since.

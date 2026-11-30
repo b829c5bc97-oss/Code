@@ -143,3 +143,66 @@ assert.equal(used[3], "none");
 assert.equal(d4.targets["instagram-950"].status, "posted");
 assert.match(d4.targets["instagram-950"].note, /Posted without a song/);
 console.log("✓ DeskCrew Reels get a song by themselves; a hand-picked song wins; a refused song never blocks the post");
+
+// --- a named song ("add it in Instagram") is found and added automatically ---
+const { findNamedSong, songNames } = await import("../netlify/lib/music.mjs");
+assert.deepEqual(songNames("Christmas Market – Eoneun", "from the beginning (0:00). Backup: November – Past Day"), ["Christmas Market – Eoneun", "November – Past Day"]);
+assert.deepEqual(songNames("Last Christmas (Instrumental) – Wham!", "if only the normal 'Last Christmas – Wham!' is listed, use that."), ["Last Christmas (Instrumental) – Wham!", "Last Christmas – Wham!"]);
+const lib2 = {
+  "music|last christmas wham": [{ id: "m1", title: "Christmastime In The City", artist: "Neko Fuzz", durationMs: 120000 }],
+  "original_sound|last christmas wham": [
+    { id: "o1", title: "LAST CHRISTMAS X GIMME THE LIGHT - NANCY JAY", artist: "@iamnancyjay", durationMs: 40000 },
+    { id: "o2", title: "last Christmas wham", artist: "@legend_bgm", durationMs: 35806 },
+    { id: "o3", title: "Last Christmas vs My Type Mashup", artist: "@showmusik", durationMs: 30000 },
+  ],
+  "original_sound|its beginning to look a lot like christmas": [
+    { id: "k1", title: "박도준 - It's Beginning To Look A Lot Like Christmas", artist: "@songielove", durationMs: 50000 },
+    { id: "k2", title: "It’s Beginning to Look a Lot like Christmas", artist: "@nikkinaghaviviolin", durationMs: 45000 },
+  ],
+  "original_sound|november past day": [{ id: "n1", title: "November - Past Day", artist: "@pastday", durationMs: 60000 }],
+};
+const search2 = async (type, q) => lib2[`${type}|${q.toLowerCase().replace(/[’'!]/g, "").replace(/[^a-z0-9]+/g, " ").trim()}`] || [];
+const nw = await findNamedSong({ name: "Last Christmas (Instrumental) – Wham!", search: search2 });
+assert.equal(nw.audioId, "o2", "the clean Wham! upload, not a mashup or a different song");
+assert.deepEqual([nw.kind, nw.audioVol, nw.videoVol, nw.otherVersion], ["original_sound", 100, 0, false]);
+const nb = await findNamedSong({ name: "Christmas Market – Eoneun", part: "Backup: November – Past Day", search: search2 });
+assert.equal(nb.audioId, "n1", "the backup song is used when the first isn't there");
+const nv = await findNamedSong({ name: "It's Beginning to Look a Lot like Christmas – Michael Bublé", search: search2 });
+assert.equal(nv.otherVersion, true, "another clean version of the same song when Bublé's isn't there");
+assert.ok(["k1", "k2"].includes(nv.audioId));
+assert.equal(await findNamedSong({ name: "Kesariya – Arijit Singh", search: search2 }), null);
+console.log("✓ a named song is found in Instagram's songs or trending sounds, with backups and other clean versions");
+
+const posted2 = [];
+let refuseSong = false;
+const igApp = {
+  ensureToken: async ({ account }) => ({ account, changed: false }),
+  searchAudio: async ({ type, q }) => ({ items: await search2(type, q) }),
+  publish: async ({ post }) => {
+    if (refuseSong && post.music) throw new Error(`Instagram didn't accept the song "${post.music.name}": not available`);
+    posted2.push(post.music ? `${post.music.audioId}@${post.music.videoVol}` : "none");
+    return { remoteId: "r2", url: "https://instagram.test/2" };
+  },
+};
+async function appPost(name, part = "", extra = {}) {
+  const vid = await saveBuffer({ name: "d.mp4", mime: "video/mp4", buf: Buffer.from("V") });
+  const p = await createPost({ accountIds: ["instagram-950"], type: "reel", caption: "Dear Santa", media: [{ id: vid.id, kind: "video", name: "d.mp4", mime: "video/mp4" }], music: { mode: "app", name, part, ...extra }, scheduledAt: past() });
+  await publishPost(p.id, "https://hq.test", { platformsOverride: { instagram: igApp } });
+  return (await getPost(p.id)).targets["instagram-950"];
+}
+await updateAccount("instagram-950", { defaults: { autoSong: { on: false } } });
+let t1 = await appPost("Last Christmas – Wham!");
+assert.equal(t1.status, "posted");
+assert.match(t1.note, /Song added automatically: last Christmas wham \(trending sound from @legend_bgm\)/);
+assert.equal(posted2.at(-1), "o2@0", "the song replaces the video's sound");
+let t2 = await appPost("Last Christmas – Wham!", "", { keepVoice: true });
+assert.equal(posted2.at(-1), "o2@100", "or keeps it, when asked");
+let t3 = await appPost("Kesariya – Arijit Singh");
+assert.equal(t3.status, "reminder", "not in the library: a reminder, nothing posted");
+assert.match(t3.note, /isn't in Instagram's library for apps/);
+refuseSong = true;
+let t4 = await appPost("Last Christmas – Wham!");
+assert.equal(t4.status, "reminder", "Instagram refused the song: a reminder, never a Reel without its song");
+assert.match(t4.note, /didn't post it with/);
+assert.equal(posted2.length, 2);
+console.log("✓ \"add it in Instagram\" Reels now post by themselves with the named song; a reminder only if it can't be found");

@@ -57,6 +57,7 @@ export function normaliseMusic(m) {
     out.startSec = 0;
   } else {
     out.part = clean(m.part, 200);
+    if (m.keepVoice) out.keepVoice = true; // when Social HQ adds the song itself: keep the video's own sound under it
   }
   return out;
 }
@@ -215,3 +216,101 @@ export async function pickAutoSong({ post, auto, search, recent = [] }) {
   return { mode: "ig", audioId: best.id, name: best.title, artist: best.artist, kind: best.kind || "music", cover: best.cover || "", durationMs: best.durationMs || 0, audioVol: 100, videoVol: auto?.replace === false ? 20 : 0, auto: true };
 }
 
+
+// ---------- Finding a named song in Instagram's library ----------
+// A post can name a song ("Last Christmas – Wham!") that would otherwise have to be added by hand
+// in the Instagram app. Apps get Meta's royalty-free songs plus trending sounds from other Reels,
+// and famous songs usually live in the trending sounds, so both are searched for a clean match.
+
+const plain = (s) => String(s || "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/[’'`]/g, "").replace(/[^a-z0-9]+/g, " ").trim();
+const STOP = new Set(["the", "and", "for", "feat", "with", "from", "official", "version", "audio", "song"]);
+const words = (s) => plain(s).split(" ").filter((w) => w.length >= 3 && !STOP.has(w));
+const MESSY = /\b(x|vs|mashup|remix|mix|slowed|sped|speed|reverb|8d|nightcore|karaoke|bass|boosted|edit|cover|loop|lofi|phonk|trap|drill|funk|bootleg|parody)\b/;
+
+export function songNames(name, part = "") {
+  const out = [];
+  const add = (n) => {
+    n = String(n || "").replace(/[“”"']/g, "").trim();
+    if (n && /[a-z]/i.test(n) && !out.some((o) => plain(o) === plain(n))) out.push(n);
+  };
+  add(name);
+  const p = String(part || "");
+  for (const m of p.matchAll(/['‘“"]([^'’”"]{3,80}[–-][^'’”"]{2,60})['’”"]/g)) add(m[1]);
+  for (const m of p.matchAll(/backup:\s*([^.;()]{3,80}?[–-][^.;()]{2,60})/gi)) add(m[1]);
+  return out.slice(0, 4);
+}
+
+function splitName(n) {
+  const [t, ...rest] = String(n).split(/\s+[–—-]\s+/);
+  const title = t.replace(/\([^)]*\)|\[[^\]]*\]/g, " ").trim();
+  return { title, artist: rest.join(" ").trim(), instrumental: /instrumental/i.test(n) };
+}
+
+function scoreCandidate(c, want, rank, loose = false) {
+  const t = plain(c.title);
+  const all = `${t} ${plain(c.artist)}`;
+  const tw = words(want.title);
+  if (!tw.length) return -1;
+  const hit = tw.filter((w) => t.includes(w)).length / tw.length;
+  if (hit < 0.8) return -1;
+  const aw = words(want.artist).sort((a, b) => b.length - a.length);
+  const artistHit = aw.length ? all.includes(aw[0]) : true;
+  if (!artistHit && !loose) return -1;
+  const wanted = plain(`${want.title} ${want.artist}`);
+  // Another version of the same song (a cover, piano or instrumental) is fine when the original isn't there.
+  const messy = (t.match(MESSY) || []).find((w) => !wanted.includes(w) && !(loose && w === "cover"));
+  if (messy) return -1;
+  const sec = (c.durationMs || 0) / 1000;
+  if (sec && sec < 12) return -1;
+  let s = 10 * hit + (sec ? Math.min(sec, 60) / 6 : 2) + Math.max(0, 10 - rank) / 2;
+  if (c.kind === "music" && plain(c.artist).includes(aw[0] || "\u0000")) s += 8; // the official track in the library
+  if (/instrumental/.test(t)) s += want.instrumental ? 6 : -3;
+  // Fewer extra words in the title = a cleaner upload of the song.
+  const extra = words(c.title).filter((w) => !wanted.includes(w)).length;
+  s -= Math.min(extra, 6);
+  return s;
+}
+
+// search(type, query) → items. Returns an "ig" music setting for the best clean match, or null.
+// First the song as named (and any backups named in the part); then any clean version of the main song.
+export async function findNamedSong({ name, part = "", search: rawSearch, songVol = 100, videoVol = 0 }) {
+  const seen = new Map();
+  const search = async (type, q) => {
+    const k = `${type}|${plain(q)}`;
+    if (!seen.has(k)) seen.set(k, Promise.resolve().then(() => rawSearch(type, q)).catch(() => []));
+    return seen.get(k);
+  };
+  const found = await findIn(songNames(name, part), search, false, songVol, videoVol);
+  if (found) return found;
+  return findIn(songNames(name).slice(0, 1), search, true, songVol, videoVol);
+}
+
+async function findIn(names, search, loose, songVol, videoVol) {
+  for (const n of names) {
+    const want = splitName(n);
+    if (!want.title) continue;
+    const queries = loose
+      ? [["original_sound", want.title], ["music", want.title], ["original_sound", `${want.title} piano`]]
+      : [
+          ["music", `${want.title} ${want.artist}`.trim()],
+          ["original_sound", `${want.title} ${want.artist}`.trim()],
+          ...(want.artist ? [["original_sound", want.title]] : []),
+        ];
+    let best = null;
+    for (const [type, q] of queries) {
+      let items = [];
+      try {
+        items = (await search(type, q)) || [];
+      } catch (_) { continue; }
+      items.forEach((it, i) => {
+        const s = scoreCandidate({ ...it, kind: it.kind || type }, want, i, loose);
+        if (s > 0 && (!best || s > best.score)) best = { ...it, kind: it.kind || type, score: s };
+      });
+      if (best && best.kind === "music" && !loose) break; // the official library track: no need to look further
+    }
+    if (best) {
+      return { mode: "ig", audioId: best.id, name: best.title, artist: best.artist, kind: best.kind, cover: best.cover || "", durationMs: best.durationMs || 0, audioVol: songVol, videoVol, asked: n, otherVersion: loose };
+    }
+  }
+  return null;
+}

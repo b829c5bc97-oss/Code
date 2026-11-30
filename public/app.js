@@ -314,7 +314,7 @@ async function screenOverview(q) {
     ? `<section class="card" id="reminders"><h2>Post these by hand</h2><p class="muted">Posts Social HQ can't send by itself: Facebook personal profiles, and Reels with a song from Instagram's library. Copy the caption, download the photo or video, post it, then tick it off.</p>
       ${d.reminders.map((r, i) => `<div class="file-row" style="align-items:flex-start;flex-wrap:wrap">
         <div class="stack" style="gap:6px;flex:1 1 260px;min-width:0"><b>${esc(r.accountName)} · ${esc(whenText(r.post.scheduledAt))}</b>${r.song ? `<span class="note good" style="font-weight:600">🎵 In Instagram, add the song: ${esc(r.song.name)}${r.song.part ? ` · ${esc(r.song.part)}` : ""}</span>` : ""}<span class="muted" style="white-space:pre-wrap">${esc(r.caption ?? (r.post.captions?.manual || r.post.captions?.facebook || r.post.caption || ""))}</span></div>
-        <div class="row"><button class="btn sm" data-copy="${i}" type="button">Copy caption</button>${r.post.mediaDeleted ? "" : r.post.media.map((m) => `<button class="btn sm" data-dl="${esc(m.id)}" data-name="${esc(m.name)}" type="button">Download ${esc(m.kind)}</button>`).join("")}<button class="btn sm primary" data-done="${esc(r.post.id)}" data-acc="${esc(r.accountId)}" type="button">Mark as posted</button></div>
+        <div class="row">${canShareFiles() && !r.post.mediaDeleted && r.post.media.length === 1 ? `<button class="btn sm primary" data-share="${i}" type="button">Share to Instagram</button>` : ""}<button class="btn sm" data-copy="${i}" type="button">Copy caption</button>${r.post.mediaDeleted ? "" : r.post.media.map((m) => `<button class="btn sm" data-dl="${esc(m.id)}" data-name="${esc(m.name)}" type="button">Download ${esc(m.kind)}</button>`).join("")}<button class="btn sm primary" data-done="${esc(r.post.id)}" data-acc="${esc(r.accountId)}" type="button">Mark as posted</button></div>
       </div>`).join("")}</section>`
     : "";
   const rows = d.accounts.map((a) => `<tr>
@@ -352,7 +352,46 @@ function spark(arr) {
   const up = arr[arr.length - 1] >= arr[0];
   return `<svg role="img" aria-label="Trend" width="120" height="32" viewBox="0 0 120 32"><polyline points="${pts}" fill="none" stroke="${up ? "#2848E8" : "#9AA1AE"}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 }
+function canShareFiles() {
+  try {
+    return !!(navigator.canShare && navigator.canShare({ files: [new File(["x"], "x.mp4", { type: "video/mp4" })] }));
+  } catch (_) { return false; }
+}
+// Phones: the first tap gets the video ready and copies the caption, the second opens the share
+// sheet (pick Instagram → Reel) with the video already in it. No saving to the gallery first.
+function bindShare(list) {
+  $$("[data-share]").forEach((b) => (b.onclick = async () => {
+    const r = list[Number(b.dataset.share)];
+    const m = r.post.media[0];
+    const caption = r.caption ?? (r.post.captions?.instagram || r.post.caption || "");
+    if (b._file) {
+      try { await navigator.clipboard.writeText(caption); } catch (_) {}
+      try {
+        await navigator.share({ files: [b._file] });
+      } catch (e) {
+        if (e?.name !== "AbortError") toast("Couldn't open sharing here. Use Download instead.");
+      }
+      return;
+    }
+    const old = b.textContent;
+    b.disabled = true;
+    b.textContent = "Getting the video…";
+    try {
+      const blob = await fetchMediaBlob(m.id);
+      b._file = new File([blob], m.name || `reel.${m.kind === "video" ? "mp4" : "jpg"}`, { type: blob.type || m.mime || "video/mp4" });
+      try { await navigator.clipboard.writeText(caption); } catch (_) {}
+      b.textContent = "Tap to open Instagram";
+      toast(`Caption copied. Tap again and pick Instagram${r.song ? `, then add "${r.song.name}"` : ""}.`);
+    } catch (e) {
+      b.textContent = old;
+      toast(e.message || "Couldn't get the video");
+    } finally {
+      b.disabled = false;
+    }
+  }));
+}
 function bindReminders(list) {
+  bindShare(list);
   $$("[data-copy]").forEach((b) => (b.onclick = async () => {
     const r = list[Number(b.dataset.copy)];
     await navigator.clipboard.writeText(r.caption ?? (r.post.captions?.manual || r.post.captions?.facebook || r.post.caption || ""));
@@ -588,7 +627,7 @@ function musicForSave(m) {
     const { audioId, artist, cover, durationMs, kind, audioVol, videoVol } = m;
     return { mode, audioId, name, artist, cover, durationMs, kind, audioVol, videoVol };
   }
-  return mode === "app" ? { mode, name, part, startSec: 0 } : { mode, mediaId, name, startSec: Math.round((Number(startSec) || 0) * 10) / 10, musicVol, voiceVol, duck, fade, mixedId, mixedKey, videoSec, songSec };
+  return mode === "app" ? { mode, name, part, startSec: 0, keepVoice: !!m.keepVoice } : { mode, mediaId, name, startSec: Math.round((Number(startSec) || 0) * 10) / 10, musicVol, voiceVol, duck, fade, mixedId, mixedKey, videoSec, songSec };
 }
 function fmtSec(s) {
   s = Math.max(0, Math.round(Number(s) || 0));
@@ -957,9 +996,10 @@ async function screenCreate(q) {
     } else if (mode === "app") {
       h += `<div class="row" style="gap:10px;flex-wrap:wrap">
           <label class="f" style="flex:2 1 220px">Song name<input type="text" id="m-name" value="${esc(M.name || "")}" placeholder="e.g. Kesariya – Arijit Singh"></label>
-          <label class="f" style="flex:1 1 160px">Part to use<input type="text" id="m-part" value="${esc(M.part || "")}" placeholder="e.g. from 0:45 (chorus)"></label>
+          <label class="f" style="flex:1 1 160px">Backup song or part<input type="text" id="m-part" value="${esc(M.part || "")}" placeholder="e.g. Backup: November – Past Day"></label>
         </div>
-        <span class="muted small">Instagram only lets you add songs from its own library inside the Instagram app. At post time you get a reminder (Overview, phone and email) with the video and caption ready: open Instagram, upload the video, pick this song and part, post, then tap "Mark as posted".${others.length ? ` ${others.join(" and ")} in this post still ${others.length > 1 ? "go" : "goes"} out automatically, without the song.` : ""}</span>`;
+        <label class="check"><input type="checkbox" id="m-keepvoice" ${M.keepVoice ? "checked" : ""}> Keep the video's own sound under the song</label>
+        <span class="muted small">At post time Social HQ finds this song in Instagram's library by itself (songs and trending sounds, where the famous songs are; if that exact version isn't there, another clean version of the same song) and posts the Reel with it. Instagram decides which part plays. Only if no version exists do you get a reminder to add it in the Instagram app, with a one-tap "Share to Instagram" button on your phone.${others.length ? ` ${others.join(" and ")} in this post still ${others.length > 1 ? "go" : "goes"} out automatically, without the song.` : ""}</span>`;
     }
     box.innerHTML = h;
     if (readOnly) { $$("#o-music input, #o-music button").forEach((el) => (el.disabled = true)); return; }
@@ -1003,6 +1043,8 @@ async function screenCreate(q) {
     if (nm) nm.oninput = () => (C.music.name = nm.value);
     const pt = $("#m-part");
     if (pt) pt.oninput = () => (C.music.part = pt.value);
+    const kv = $("#m-keepvoice");
+    if (kv) kv.onchange = () => (C.music.keepVoice = kv.checked);
     if (mode !== "mix" || !M.mediaId) return;
 
     // Lengths and the drawing of the song (loaded once).

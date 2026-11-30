@@ -7,7 +7,7 @@ export const TRIAL_REFUSED_NOTE = "Posted as a normal Reel: Instagram says this 
 import { getAccount, saveAccount, listAccounts } from "./accounts.mjs";
 import { getSettings } from "./settings.mjs";
 import { readAll, deleteMedia, publicVideoLink } from "./media.mjs";
-import { mixSong, mixKey, pickAutoSong } from "./music.mjs";
+import { mixSong, mixKey, pickAutoSong, findNamedSong } from "./music.mjs";
 import { platforms } from "./platforms/index.mjs";
 import { sendReminder } from "./notify.mjs";
 import { explain, alertPostFailed, alertPostRetrying, sendAlert } from "./alerts.mjs";
@@ -95,14 +95,60 @@ export async function publishPost(postId, siteUrl, { platformsOverride, mix } = 
       continue;
     }
     if (music?.mode === "app" && account.platform === "instagram") {
-      // Instagram's songs can only be added inside the Instagram app.
-      let note = "Add the song in the Instagram app, then mark it as posted.";
+      // First try to add the named song ourselves: famous songs are usually in Instagram's
+      // trending sounds, which apps may attach. Only if it isn't there does it become a reminder.
+      let why = "";
+      const ig = impl.instagram;
+      const oneVideo = (post.media || []).length === 1 && post.media[0].kind === "video";
+      if (ig?.searchAudio && oneVideo && ["reel", "short"].includes(post.type)) {
+        let fresh = account;
+        let song = null;
+        try {
+          const t = await ig.ensureToken({ account, settings });
+          fresh = t.account;
+          if (t.changed) await saveAccount(fresh);
+          song = await findNamedSong({
+            name: music.name,
+            part: music.part,
+            songVol: music.keepVoice ? 60 : 100,
+            videoVol: music.keepVoice ? 100 : 0,
+            search: async (type, q) => (await ig.searchAudio({ settings, account: fresh, type, q })).items,
+          });
+          if (!song) why = `"${music.name}" isn't in Instagram's library for apps.`;
+        } catch (e) {
+          why = `Couldn't look the song up (${errMessage(e)}).`;
+        }
+        if (song) {
+          let shaped = { ...forAccount(post, fresh), music: song };
+          try {
+            let res;
+            try {
+              res = await ig.publish({ settings, account: fresh, post: shaped, ctx });
+            } catch (e) {
+              if (!(shaped.trial && /trial reel/i.test(errMessage(e)))) throw e;
+              shaped = { ...shaped, trial: "" };
+              res = await ig.publish({ settings, account: fresh, post: shaped, ctx });
+              res = { ...res, note: [res.note, TRIAL_REFUSED_NOTE].filter(Boolean).join(" ") };
+              fresh.defaults = { ...(fresh.defaults || {}), trial: "", trialRefusedAt: new Date().toISOString() };
+              await saveAccount(fresh);
+            }
+            const from = song.kind === "original_sound" ? `trending sound${song.artist ? ` from ${song.artist}` : ""}` : song.artist;
+            const songNote = `Song added automatically: ${song.name}${from ? ` (${from})` : ""}${song.otherVersion ? `, another version of ${music.name}` : song.asked && song.asked !== music.name ? `, the backup song` : ""}.`;
+            post.targets[accId] = { status: "posted", remoteId: res.remoteId || "", url: res.url || "", note: [songNote, res.note].filter(Boolean).join(" "), song: { id: song.audioId, name: song.name, artist: song.artist, kind: song.kind }, at: new Date().toISOString() };
+            await savePost(post);
+            continue;
+          } catch (e) {
+            why = `Instagram didn't post it with "${song.name}" (${errMessage(e)}).`;
+          }
+        }
+      }
+      let note = `${why ? `${why} ` : ""}Add the song in the Instagram app, then mark it as posted.`;
       try {
         const r = await sendReminder({ settings, post, account, siteUrl, song: music });
         if (r.sent) note += " Reminder email sent.";
       } catch (_) { /* the reminder is on the Overview screen anyway */ }
       try {
-        await sendAlert(settings, { key: `song-${post.id}-${accId}`, title: `Post now on ${account.name}: add the song in Instagram`, text: `Song: ${music.name}${music.part ? ` (${music.part})` : ""}\nOpen Social HQ on your phone, download the video, copy the caption, post it in Instagram with this song, then tap "Mark as posted".`, link: `${siteUrl}/#/overview?reminders=1` });
+        await sendAlert(settings, { key: `song-${post.id}-${accId}`, title: `Post now on ${account.name}: add the song in Instagram`, text: `Song: ${music.name}${music.part ? ` (${music.part})` : ""}\n${why ? `${why}\n` : ""}Open Social HQ on your phone, tap "Share to Instagram" (the caption is copied for you), add this song, post, then tap "Mark as posted".`, link: `${siteUrl}/#/overview?reminders=1` });
       } catch (_) { /* alerts never block publishing */ }
       post.targets[accId] = { status: "reminder", note, song: true, at: new Date().toISOString() };
       await savePost(post);
