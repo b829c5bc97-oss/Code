@@ -1,16 +1,18 @@
 package com.linkdesk.app
 
+import android.Manifest
+import android.app.DownloadManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
-import android.app.DownloadManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.graphics.drawable.Icon
 import android.hardware.display.DisplayManager
@@ -23,10 +25,17 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import android.provider.ContactsContract
 import android.provider.MediaStore
+import android.provider.OpenableColumns
+import android.telecom.TelecomManager
+import android.telephony.PhoneStateListener
+import android.telephony.TelephonyCallback
+import android.telephony.TelephonyManager
 import android.util.DisplayMetrics
 import android.util.Log
 import android.view.Display
+import org.json.JSONArray
 import org.json.JSONObject
 import org.webrtc.DataChannel
 import org.webrtc.DefaultVideoDecoderFactory
@@ -35,9 +44,12 @@ import org.webrtc.EglBase
 import org.webrtc.IceCandidate
 import org.webrtc.MediaConstraints
 import org.webrtc.MediaStream
+import org.webrtc.MediaStreamTrack
 import org.webrtc.PeerConnection
 import org.webrtc.PeerConnectionFactory
 import org.webrtc.RtpReceiver
+import org.webrtc.RtpSender
+import org.webrtc.RtpTransceiver
 import org.webrtc.ScreenCapturerAndroid
 import org.webrtc.SessionDescription
 import org.webrtc.SurfaceTextureHelper
@@ -54,31 +66,46 @@ import kotlin.math.max
 import kotlin.math.min
 
 /**
- * Shares this phone's screen with an authorised LinkDesk controller and forwards its
- * taps/typing to [ControlService]. Runs as a foreground service while sharing is on.
+ * The phone side of LinkDesk. Runs as a foreground service:
+ *  - "link" mode: stays reachable for paired devices (notifications, calls, files, clipboard)
+ *  - screen sharing starts when a controller turns the mirror on (asks Android for permission
+ *    automatically, and can press "Start" itself for a paired Mac).
  */
 class HostService : Service(), Signaling.Listener {
 
     companion object {
         const val EXTRA_DATA = "data"
         const val ACTION_STOP = "com.linkdesk.app.STOP"
+        const val ACTION_LINK = "com.linkdesk.app.LINK"
+        const val ACTION_CAPTURE_DENIED = "com.linkdesk.app.CAPTURE_DENIED"
         private const val CHANNEL = "linkdesk_host"
         private const val CHANNEL_FILES = "linkdesk_files"
+        private const val CHANNEL_ASK = "linkdesk_ask"
         private const val NOTIF_ID = 7
+        private const val ASK_ID = 8
         private const val MAX_SIDE = 1280
 
+        @Volatile var instance: HostService? = null
+            private set
         @Volatile var running = false
             private set
         @Volatile var status = "Off"
             private set
         @Volatile var connectedTo: String? = null
             private set
-        /** Called on the main thread whenever [status] changes (used by MainActivity). */
+        @Volatile var screenOn = false
+            private set
+        /** Called on the main thread whenever the state changes (used by MainActivity). */
         var onStatus: (() -> Unit)? = null
+
+        fun start(ctx: Context) {
+            ctx.startForegroundService(Intent(ctx, HostService::class.java).setAction(ACTION_LINK))
+        }
     }
 
     private val main = Handler(Looper.getMainLooper())
     private val io = Executors.newSingleThreadExecutor()
+    private val sendIo = Executors.newSingleThreadExecutor()
     private var eglBase: EglBase? = null
     private var factory: PeerConnectionFactory? = null
     private var capturer: ScreenCapturerAndroid? = null
@@ -94,15 +121,22 @@ class HostService : Service(), Signaling.Listener {
     private var screenW = 0
     private var screenH = 0
     private var lastWarn = 0L
+    private var askedAt = 0L
+    private var callState = "idle"
+    private var telephonyCallback: Any? = null
+    private var phoneListener: PhoneStateListener? = null
 
-    private inner class Session(val peer: String, val name: String) {
+    private inner class Session(val peer: String, var name: String, val did: String?, var paired: Boolean) {
         var pc: PeerConnection? = null
         var ctl: DataChannel? = null
         var file: DataChannel? = null
+        var videoSender: RtpSender? = null
+        var mirrorOn = false
+        var subNotif = false
         var remoteSet = false
         val pendingIce = ArrayList<IceCandidate>()
         var connected = false
-        // file receive state — only touched on the io thread
+        // incoming file — io thread only
         var fOut: OutputStream? = null
         var fUri: Uri? = null
         var fFile: File? = null
@@ -112,62 +146,84 @@ class HostService : Service(), Signaling.Listener {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    override fun onCreate() {
+        super.onCreate()
+        instance = this
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) {
-            stopSelf()
-            return START_NOT_STICKY
+        when (intent?.action) {
+            ACTION_STOP -> { stopSelf(); return START_NOT_STICKY }
+            ACTION_CAPTURE_DENIED -> {
+                askedAt = 0
+                session?.let { if (it.mirrorOn) sendMirror(it, "denied") }
+                if (!running) stopSelf()
+                return START_STICKY
+            }
         }
-        startInForeground()
-        if (track != null) return START_NOT_STICKY // already sharing
         val data: Intent? = if (Build.VERSION.SDK_INT >= 33) {
             intent?.getParcelableExtra(EXTRA_DATA, Intent::class.java)
         } else {
             @Suppress("DEPRECATION") intent?.getParcelableExtra(EXTRA_DATA)
         }
-        if (data == null) {
-            stopSelf()
-            return START_NOT_STICKY
+        startInForeground(projection = data != null || track != null)
+        try { initFactory() } catch (t: Throwable) { Log.e(TAG, "webrtc init", t); stopSelf(); return START_NOT_STICKY }
+
+        if (data != null && track == null) {
+            try {
+                startCapture(data)
+            } catch (t: Throwable) {
+                Log.e(TAG, "capture failed", t)
+                startInForeground(projection = false)
+            }
+            askedAt = 0
+            getSystemService(NotificationManager::class.java).cancel(ASK_ID)
+            session?.let { s -> if (s.mirrorOn && track != null) { attachTrack(s); sendMirror(s, "on") } }
         }
-        try {
-            startCapture(data)
-        } catch (t: Throwable) {
-            Log.e(TAG, "capture failed", t)
-            setStatus("Could not start screen sharing")
-            stopSelf()
-            return START_NOT_STICKY
+        if (!running) {
+            running = true
+            setStatus("Connecting to LinkDesk server…")
+            sig = Signaling(Config.PREFIX + Prefs.deviceId(this), Prefs.token(this), this).also { it.connect() }
+            registerCallWatch()
         }
-        running = true
-        setStatus("Connecting to LinkDesk server…")
-        sig = Signaling(Config.PREFIX + Prefs.deviceId(this), Prefs.token(this), this).also { it.connect() }
-        return START_NOT_STICKY
+        onStatus?.invoke()
+        return START_STICKY
     }
 
     // ---------------------------------------------------------------- notification
 
     private fun buildNotification(): Notification {
         val nm = getSystemService(NotificationManager::class.java)
-        nm.createNotificationChannel(NotificationChannel(CHANNEL, "Screen sharing", NotificationManager.IMPORTANCE_LOW))
+        nm.createNotificationChannel(NotificationChannel(CHANNEL, "LinkDesk running", NotificationManager.IMPORTANCE_LOW))
         val open = PendingIntent.getActivity(
             this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
         val stop = PendingIntent.getService(
             this, 1, Intent(this, HostService::class.java).setAction(ACTION_STOP), PendingIntent.FLAG_IMMUTABLE
         )
-        val title = if (connectedTo != null) "Being controlled by $connectedTo" else "LinkDesk is sharing this phone"
+        val who = connectedTo
+        val title = when {
+            who != null && track != null -> "Showing your screen on $who"
+            who != null -> "Connected to $who"
+            else -> "LinkDesk is ready"
+        }
         return Notification.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_stat)
             .setContentTitle(title)
-            .setContentText("ID ${fmtId(Prefs.deviceId(this))} · $status")
+            .setContentText(status)
             .setOngoing(true)
             .setContentIntent(open)
-            .addAction(Notification.Action.Builder(Icon.createWithResource(this, R.drawable.ic_stat), "Stop sharing", stop).build())
+            .addAction(Notification.Action.Builder(Icon.createWithResource(this, R.drawable.ic_stat), "Turn off", stop).build())
             .build()
     }
 
-    private fun startInForeground() {
+    private fun startInForeground(projection: Boolean) {
         val n = buildNotification()
-        if (Build.VERSION.SDK_INT >= 29) startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
-        else startForeground(NOTIF_ID, n)
+        if (Build.VERSION.SDK_INT >= 29) {
+            var type = ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+            if (projection) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+            startForeground(NOTIF_ID, n, type)
+        } else startForeground(NOTIF_ID, n)
     }
 
     private fun setStatus(s: String) {
@@ -186,7 +242,7 @@ class HostService : Service(), Signaling.Listener {
         )
         val n = Notification.Builder(this, CHANNEL_FILES)
             .setSmallIcon(R.drawable.ic_stat)
-            .setContentTitle("File received")
+            .setContentTitle("File from your Mac")
             .setContentText("$name — saved in Downloads/LinkDesk")
             .setContentIntent(pi)
             .setAutoCancel(true)
@@ -194,23 +250,45 @@ class HostService : Service(), Signaling.Listener {
         try { nm.notify((System.currentTimeMillis() % 100000).toInt() + 100, n) } catch (_: Exception) {}
     }
 
-    // ---------------------------------------------------------------- capture
+    /** Fallback when Android doesn't let us open the screen-share prompt by ourselves. */
+    private fun notifyAsk(who: String) {
+        val nm = getSystemService(NotificationManager::class.java)
+        nm.createNotificationChannel(NotificationChannel(CHANNEL_ASK, "Screen sharing requests", NotificationManager.IMPORTANCE_HIGH))
+        val pi = PendingIntent.getActivity(
+            this, 3, Intent(this, CaptureRequestActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val n = Notification.Builder(this, CHANNEL_ASK)
+            .setSmallIcon(R.drawable.ic_stat)
+            .setContentTitle("$who wants to see your screen")
+            .setContentText("Tap to allow")
+            .setContentIntent(pi)
+            .setAutoCancel(true)
+            .setCategory(Notification.CATEGORY_CALL)
+            .build()
+        try { nm.notify(ASK_ID, n) } catch (_: Exception) {}
+    }
 
-    private fun startCapture(data: Intent) {
+    // ---------------------------------------------------------------- WebRTC + capture
+
+    private fun initFactory() {
+        if (factory != null) return
         PeerConnectionFactory.initialize(
             PeerConnectionFactory.InitializationOptions.builder(applicationContext).createInitializationOptions()
         )
         val egl = EglBase.create()
         eglBase = egl
-        val f = PeerConnectionFactory.builder()
+        factory = PeerConnectionFactory.builder()
             .setVideoEncoderFactory(DefaultVideoEncoderFactory(egl.eglBaseContext, true, true))
             .setVideoDecoderFactory(DefaultVideoDecoderFactory(egl.eglBaseContext))
             .createPeerConnectionFactory()
-        factory = f
+    }
+
+    private fun startCapture(data: Intent) {
+        val f = factory ?: return
+        val egl = eglBase ?: return
         val cap = ScreenCapturerAndroid(data, object : MediaProjection.Callback() {
-            override fun onStop() {
-                main.post { setStatus("Sharing stopped"); stopSelf() }
-            }
+            override fun onStop() { main.post { stopCapture() } }
         })
         val helper = SurfaceTextureHelper.create("LinkDeskCapture", egl.eglBaseContext)
         val src = f.createVideoSource(true)
@@ -224,7 +302,29 @@ class HostService : Service(), Signaling.Listener {
         texHelper = helper
         source = src
         track = f.createVideoTrack("screen0", src)
+        screenOn = true
         watchRotation()
+        setStatus(if (connectedTo != null) "Connected" else "Ready — your Mac can connect")
+    }
+
+    /** Screen sharing stopped (by the user or Android) — stay reachable in link mode. */
+    private fun stopCapture() {
+        session?.videoSender?.let { try { it.setTrack(null, false) } catch (_: Throwable) {} }
+        displayListener?.let { getSystemService(DisplayManager::class.java).unregisterDisplayListener(it) }
+        displayListener = null
+        try { capturer?.stopCapture() } catch (_: Throwable) {}
+        try { capturer?.dispose() } catch (_: Throwable) {}
+        capturer = null
+        try { track?.dispose() } catch (_: Throwable) {}
+        track = null
+        try { source?.dispose() } catch (_: Throwable) {}
+        source = null
+        try { texHelper?.dispose() } catch (_: Throwable) {}
+        texHelper = null
+        screenOn = false
+        if (running) startInForeground(projection = false)
+        session?.let { if (it.mirrorOn) sendMirror(it, "off") }
+        onStatus?.invoke()
     }
 
     private fun align16(v: Int) = max(16, (v / 16) * 16)
@@ -238,6 +338,7 @@ class HostService : Service(), Signaling.Listener {
     }
 
     private fun watchRotation() {
+        if (displayListener != null) return
         val l = object : DisplayManager.DisplayListener {
             override fun onDisplayAdded(displayId: Int) {}
             override fun onDisplayRemoved(displayId: Int) {}
@@ -252,11 +353,39 @@ class HostService : Service(), Signaling.Listener {
         displayListener = l
     }
 
+    /** Opens Android's "share your screen?" prompt; for a paired Mac LinkDesk can press Start itself. */
+    private fun requestCapture(s: Session) {
+        val now = System.currentTimeMillis()
+        if (now - askedAt < 25_000) { sendMirror(s, "asking"); return }
+        askedAt = now
+        acquireWake()
+        if (s.paired && Prefs.autoAccept(this)) ControlService.instance?.armAutoAccept()
+        try {
+            startActivity(Intent(this, CaptureRequestActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        } catch (t: Throwable) { Log.w(TAG, "open capture prompt", t) }
+        notifyAsk(s.name)
+        sendMirror(s, "asking")
+    }
+
+    private fun attachTrack(s: Session) {
+        val t = track ?: return
+        try { s.videoSender?.setTrack(t, false) } catch (e: Throwable) { Log.w(TAG, "attach", e) }
+    }
+
+    private fun detachTrack(s: Session) {
+        try { s.videoSender?.setTrack(null, false) } catch (e: Throwable) { Log.w(TAG, "detach", e) }
+    }
+
+    private fun sendMirror(s: Session, state: String) {
+        if (session !== s) return
+        sendCtl(JSONObject().put("t", "mirror").put("state", state))
+        if (state == "on") sendInfo()
+    }
+
     // ---------------------------------------------------------------- signalling
 
     override fun onSignalOpen() {
-        val s = session
-        setStatus(if (s?.connected == true) "Connected" else "Ready — waiting for a connection")
+        setStatus(if (session?.connected == true) "Connected" else "Ready — your Mac can connect")
     }
 
     override fun onSignalDown(reason: String) {
@@ -293,30 +422,39 @@ class HostService : Service(), Signaling.Listener {
         reply(src, JSONObject().put("k", "challenge").put("nonce", nonce).put("os", "android").put("name", deviceName(this)))
     }
 
+    private fun same(a: String, b: String) = MessageDigest.isEqual(a.toByteArray(), b.toByteArray())
+
     private fun onAuth(src: String, p: JSONObject) {
         val ch = challenges.remove(src)
         if (ch == null || System.currentTimeMillis() - ch.second > 60_000) {
             reply(src, JSONObject().put("k", "denied").put("why", "expired")); return
         }
         if (locked()) { reply(src, JSONObject().put("k", "denied").put("why", "locked")); return }
-        val expect = sha256Hex(ch.first + ":" + Prefs.pin(this))
-        if (!MessageDigest.isEqual(expect.toByteArray(), p.optString("proof").toByteArray())) {
+        val did = p.optString("did").take(64)
+        val proof = p.optString("proof")
+        if (p.optString("mode") == "key") {
+            val entry = Prefs.findPaired(this, did)
+            if (entry == null || !same(sha256Hex(ch.first + ":" + entry.key), proof)) {
+                if (entry != null) fails.addLast(System.currentTimeMillis())
+                reply(src, JSONObject().put("k", "denied").put("why", "unpaired"))
+                return
+            }
+            startSession(src, entry.name, did, paired = true)
+            return
+        }
+        if (!same(sha256Hex(ch.first + ":" + Prefs.pin(this)), proof)) {
             fails.addLast(System.currentTimeMillis())
             reply(src, JSONObject().put("k", "denied").put("why", "pin"))
             return
         }
-        startSession(src, p.optString("name").ifBlank { "a computer" })
+        startSession(src, p.optString("name").ifBlank { "a computer" }.take(60), did.ifBlank { null }, paired = false)
     }
 
-    // ---------------------------------------------------------------- WebRTC session
-
-    private fun startSession(peer: String, name: String) {
+    private fun startSession(peer: String, name: String, did: String?, paired: Boolean) {
         session?.let { endSession(it, true) }
         val f = factory ?: return
-        val t = track ?: return
-        val s = Session(peer, name)
+        val s = Session(peer, name, did, paired)
         session = s
-        acquireWake()
         setStatus("Connecting to $name…")
 
         val cfg = PeerConnection.RTCConfiguration(Prefs.iceServers(this)).apply {
@@ -325,7 +463,12 @@ class HostService : Service(), Signaling.Listener {
         }
         val pc = f.createPeerConnection(cfg, PcObserver(s)) ?: run { endSession(s, true); return }
         s.pc = pc
-        pc.addTrack(t, listOf("screen"))
+        // The video sender starts empty; the screen is attached only while the mirror is open.
+        val tr = pc.addTransceiver(
+            MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO,
+            RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.SEND_ONLY, listOf("screen"))
+        )
+        s.videoSender = tr.sender
 
         val ctl = pc.createDataChannel("ctl", DataChannel.Init().apply { ordered = true })
         s.ctl = ctl
@@ -335,14 +478,14 @@ class HostService : Service(), Signaling.Listener {
                 if (ctl.state() == DataChannel.State.OPEN) main.post {
                     if (session !== s) return@post
                     sendInfo()
-                    if (ControlService.instance == null) warn("Control is off on the phone. Open LinkDesk on the phone and turn on 'Allow control'.", force = true)
+                    if (ControlService.instance == null) warn("Control is off on the phone. Open LinkDesk on the phone and turn on “Control”.", force = true)
                 }
             }
             override fun onMessage(buffer: DataChannel.Buffer) {
                 if (buffer.binary) return
                 val bytes = ByteArray(buffer.data.remaining()); buffer.data.get(bytes)
                 val msg = try { JSONObject(String(bytes, Charsets.UTF_8)) } catch (_: Exception) { return }
-                main.post { if (session === s) handleControl(msg) }
+                main.post { if (session === s) handleControl(s, msg) }
             }
         })
 
@@ -374,7 +517,7 @@ class HostService : Service(), Signaling.Listener {
         pc.createOffer(object : SdpAdapter() {
             override fun onCreateSuccess(sdp: SessionDescription) {
                 pc.setLocalDescription(object : SdpAdapter() {
-                    override fun onSetSuccess() { main.post { limitBitrate(pc) } }
+                    override fun onSetSuccess() { main.post { limitBitrate(s) } }
                 }, sdp)
                 main.post {
                     if (session !== s) return@post
@@ -389,13 +532,12 @@ class HostService : Service(), Signaling.Listener {
             }
         }, MediaConstraints())
 
-        // Give up if the controller never finishes connecting.
         main.postDelayed({ if (session === s && !s.connected) endSession(s, true) }, 45_000)
     }
 
-    private fun limitBitrate(pc: PeerConnection) {
+    private fun limitBitrate(s: Session) {
         try {
-            pc.senders.firstOrNull { it.track()?.kind() == "video" }?.let { sender ->
+            s.videoSender?.let { sender ->
                 val p = sender.parameters
                 p.encodings.forEach { it.maxBitrateBps = 3_000_000; it.maxFramerate = 30 }
                 sender.setParameters(p)
@@ -482,8 +624,11 @@ class HostService : Service(), Signaling.Listener {
         io.execute { closeFile(s, false) }
         try { pc?.dispose() } catch (_: Throwable) {}
         releaseWake()
-        if (running) setStatus(if (sig?.isOpen == true) "Ready — waiting for a connection" else "Reconnecting to LinkDesk server…")
+        if (running) setStatus(if (sig?.isOpen == true) "Ready — your Mac can connect" else "Reconnecting to LinkDesk server…")
     }
+
+    /** True while a controller is connected (used by the Share sheet). */
+    fun isLinked(): Boolean = session?.connected == true && session?.file?.state() == DataChannel.State.OPEN
 
     // ---------------------------------------------------------------- control messages
 
@@ -495,7 +640,13 @@ class HostService : Service(), Signaling.Listener {
 
     private fun sendInfo() {
         val bat = try { getSystemService(BatteryManager::class.java).getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) } catch (_: Exception) { -1 }
-        val j = JSONObject().put("t", "info").put("os", "android").put("name", deviceName(this)).put("w", screenW).put("h", screenH)
+        if (screenW == 0) readScreenSize()
+        val j = JSONObject().put("t", "info").put("os", "android").put("name", deviceName(this))
+            .put("w", screenW).put("h", screenH).put("screen", track != null)
+            .put("features", JSONArray(listOf("notif", "calls", "contacts", "wa", "files", "pair")))
+            .put("notifAccess", NotifService.isEnabled(this))
+            .put("phoneAccess", hasPhonePerms())
+            .put("control", ControlService.instance != null)
         if (bat in 0..100) j.put("bat", bat)
         sendCtl(j)
     }
@@ -507,8 +658,60 @@ class HostService : Service(), Signaling.Listener {
         sendCtl(JSONObject().put("t", "warn").put("s", text))
     }
 
-    private fun handleControl(m: JSONObject) {
+    private fun granted(p: String) = checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED
+    private fun hasPhonePerms() = granted(Manifest.permission.CALL_PHONE) && granted(Manifest.permission.READ_PHONE_STATE)
+
+    private fun handleControl(s: Session, m: JSONObject) {
         when (m.optString("t")) {
+            "mirror" -> {
+                s.mirrorOn = m.optBoolean("on")
+                if (s.mirrorOn) {
+                    if (track != null) { attachTrack(s); sendMirror(s, "on") } else requestCapture(s)
+                } else {
+                    detachTrack(s)
+                    sendMirror(s, "off")
+                }
+            }
+            "pair-req" -> {
+                val did = m.optString("did").take(64)
+                if (did.isBlank()) return
+                val nm = m.optString("name").ifBlank { s.name }.take(60)
+                val key = Prefs.addPaired(this, did, nm)
+                s.paired = true
+                s.name = nm
+                connectedTo = nm
+                setStatus("Connected")
+                sendCtl(JSONObject().put("t", "paired").put("key", key).put("id", Prefs.deviceId(this)).put("name", deviceName(this)))
+            }
+            "unpair" -> {
+                s.did?.let { Prefs.removePaired(this, it) }
+                s.paired = false
+                onStatus?.invoke()
+            }
+            "sub" -> {
+                s.subNotif = m.optBoolean("notif", true)
+                if (s.subNotif) {
+                    NotifService.instance?.let { sendCtl(JSONObject().put("t", "notif-snapshot").put("items", it.snapshot())) }
+                    if (callState != "idle") sendCall()
+                }
+            }
+            "notif-reply" -> {
+                val ok = NotifService.instance?.reply(m.optString("key"), m.optString("text")) ?: false
+                sendCtl(JSONObject().put("t", "notif-replied").put("key", m.optString("key")).put("ok", ok))
+                if (!ok) warn("Couldn't reply to that one — open it in the phone window instead.", force = true)
+            }
+            "notif-action" -> NotifService.instance?.action(m.optString("key"), m.optInt("i"))
+            "notif-open" -> {
+                val ok = NotifService.instance?.open(m.optString("key")) ?: false
+                if (!ok) warn("Couldn't open that notification.")
+            }
+            "notif-dismiss" -> NotifService.instance?.dismiss(m.optString("key"))
+            "call-answer" -> answerCall()
+            "call-end" -> endCall()
+            "dial" -> dial(m.optString("number"))
+            "contacts" -> searchContacts(m.optString("q"))
+            "wa" -> openWhatsApp(m.optString("number"), m.optString("text"), m.optBoolean("send"))
+            "launch" -> launchApp(m.optString("pkg"))
             "clip" -> setClipboard(m.optString("s"))
             "paste" -> {
                 val text = m.optString("s")
@@ -521,12 +724,12 @@ class HostService : Service(), Signaling.Listener {
             else -> {
                 val svc = ControlService.instance
                 if (svc == null) {
-                    warn("Control is off on the phone. Open LinkDesk on the phone and turn on 'Allow control'.")
+                    warn("Control is off on the phone. Open LinkDesk on the phone and turn on “Control”.")
                     return
                 }
                 if (!svc.handle(m)) {
                     when (m.optString("t")) {
-                        "text", "bksp", "enter" -> warn("Tap a text box on the phone first.")
+                        "text", "bksp", "enter" -> warn("Click a text box on the phone first.")
                     }
                 }
             }
@@ -539,7 +742,209 @@ class HostService : Service(), Signaling.Listener {
         } catch (t: Throwable) { Log.w(TAG, "clipboard", t) }
     }
 
-    // ---------------------------------------------------------------- files (io thread)
+    // ---------------------------------------------------------------- notifications → controller
+
+    fun onPhoneNotification(j: JSONObject) {
+        val s = session ?: return
+        if (!s.connected || !s.subNotif) return
+        sendCtl(j)
+    }
+
+    fun onPhoneNotificationRemoved(key: String) {
+        val s = session ?: return
+        if (!s.connected || !s.subNotif) return
+        sendCtl(JSONObject().put("t", "notif-removed").put("key", key))
+    }
+
+    // ---------------------------------------------------------------- calls
+
+    @Suppress("DEPRECATION")
+    fun registerCallWatch() {
+        if (!granted(Manifest.permission.READ_PHONE_STATE) || telephonyCallback != null || phoneListener != null) return
+        val tm = getSystemService(TelephonyManager::class.java) ?: return
+        try {
+            if (Build.VERSION.SDK_INT >= 31) {
+                val cb = object : TelephonyCallback(), TelephonyCallback.CallStateListener {
+                    override fun onCallStateChanged(state: Int) { main.post { onCallState(state) } }
+                }
+                tm.registerTelephonyCallback(mainExecutor, cb)
+                telephonyCallback = cb
+            } else {
+                val l = object : PhoneStateListener() {
+                    override fun onCallStateChanged(state: Int, phoneNumber: String?) { main.post { onCallState(state) } }
+                }
+                tm.listen(l, PhoneStateListener.LISTEN_CALL_STATE)
+                phoneListener = l
+            }
+        } catch (t: Throwable) { Log.w(TAG, "call watch", t) }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun unregisterCallWatch() {
+        val tm = getSystemService(TelephonyManager::class.java) ?: return
+        try {
+            if (Build.VERSION.SDK_INT >= 31) (telephonyCallback as? TelephonyCallback)?.let { tm.unregisterTelephonyCallback(it) }
+            phoneListener?.let { tm.listen(it, PhoneStateListener.LISTEN_NONE) }
+        } catch (_: Throwable) {}
+        telephonyCallback = null
+        phoneListener = null
+    }
+
+    private fun onCallState(state: Int) {
+        callState = when (state) {
+            TelephonyManager.CALL_STATE_RINGING -> "ringing"
+            TelephonyManager.CALL_STATE_OFFHOOK -> "active"
+            else -> "idle"
+        }
+        // The caller's name arrives in the dialer's notification a moment later.
+        main.postDelayed({ sendCall() }, if (callState == "ringing") 600 else 0)
+    }
+
+    private fun sendCall() {
+        val s = session ?: return
+        if (!s.connected || !s.subNotif) return
+        val name = NotifService.instance?.callName ?: ""
+        sendCtl(JSONObject().put("t", "call").put("state", callState).put("name", name))
+    }
+
+    @Suppress("DEPRECATION", "MissingPermission")
+    private fun answerCall() {
+        if (NotifService.instance?.callButton(true) == true) return
+        if (Build.VERSION.SDK_INT >= 26 && granted(Manifest.permission.ANSWER_PHONE_CALLS)) {
+            try { getSystemService(TelecomManager::class.java).acceptRingingCall(); return } catch (t: Throwable) { Log.w(TAG, "answer", t) }
+        }
+        warn("Couldn't answer from here — use the phone window.", force = true)
+    }
+
+    @Suppress("DEPRECATION", "MissingPermission")
+    private fun endCall() {
+        if (Build.VERSION.SDK_INT >= 28 && granted(Manifest.permission.ANSWER_PHONE_CALLS)) {
+            try { if (getSystemService(TelecomManager::class.java).endCall()) return } catch (t: Throwable) { Log.w(TAG, "end", t) }
+        }
+        if (NotifService.instance?.callButton(false) == true) return
+        warn("Couldn't hang up from here — use the phone window.", force = true)
+    }
+
+    private fun dial(raw: String) {
+        val number = raw.filter { it.isDigit() || it == '+' || it == '*' || it == '#' }
+        if (number.isEmpty()) return
+        val action = if (granted(Manifest.permission.CALL_PHONE)) Intent.ACTION_CALL else Intent.ACTION_DIAL
+        try {
+            startActivity(Intent(action, Uri.parse("tel:" + Uri.encode(number))).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            if (action == Intent.ACTION_DIAL) warn("Calls aren't allowed yet — tap the call button in the phone window, or allow Calls in LinkDesk on the phone.", force = true)
+        } catch (t: Throwable) { warn("Couldn't start the call.", force = true) }
+    }
+
+    private fun searchContacts(q: String) {
+        if (!granted(Manifest.permission.READ_CONTACTS)) {
+            warn("Allow Contacts in LinkDesk on the phone to search them here.", force = true)
+            return
+        }
+        io.execute {
+            val items = JSONArray()
+            try {
+                val like = "%" + q.trim() + "%"
+                val sel = if (q.isBlank()) null else
+                    "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} LIKE ? OR ${ContactsContract.CommonDataKinds.Phone.NUMBER} LIKE ?"
+                val args = if (q.isBlank()) null else arrayOf(like, like)
+                contentResolver.query(
+                    ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                    arrayOf(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME, ContactsContract.CommonDataKinds.Phone.NUMBER),
+                    sel, args, ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME + " ASC"
+                )?.use { c ->
+                    val seen = HashSet<String>()
+                    while (c.moveToNext() && items.length() < 40) {
+                        val name = c.getString(0) ?: continue
+                        val num = c.getString(1) ?: continue
+                        val norm = num.filter { it.isDigit() }.takeLast(10)
+                        if (!seen.add("$name|$norm")) continue
+                        items.put(JSONObject().put("name", name).put("number", num))
+                    }
+                }
+            } catch (t: Throwable) { Log.w(TAG, "contacts", t) }
+            main.post { sendCtl(JSONObject().put("t", "contacts").put("q", q).put("items", items)) }
+        }
+    }
+
+    private fun openWhatsApp(rawNumber: String, text: String, autoSend: Boolean) {
+        var digits = rawNumber.filter { it.isDigit() }
+        if (digits.length == 10) digits = "91$digits" // Indian mobile number without country code
+        if (digits.length == 11 && digits.startsWith("0")) digits = "91" + digits.drop(1)
+        if (digits.isEmpty()) { warn("Type a phone number.", force = true); return }
+        val uri = Uri.parse("https://api.whatsapp.com/send?phone=$digits&text=" + Uri.encode(text))
+        val pkg = listOf("com.whatsapp", "com.whatsapp.w4b").firstOrNull {
+            try { packageManager.getPackageInfo(it, 0); true } catch (_: Exception) { false }
+        }
+        try {
+            val i = Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (pkg != null) i.setPackage(pkg)
+            if (autoSend && text.isNotBlank()) ControlService.instance?.armWhatsAppSend()
+            startActivity(i)
+        } catch (t: Throwable) { warn("Couldn't open WhatsApp.", force = true) }
+    }
+
+    private fun launchApp(pkg: String) {
+        val i = packageManager.getLaunchIntentForPackage(pkg) ?: return
+        try { startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (_: Throwable) {}
+    }
+
+    // ---------------------------------------------------------------- phone → controller (Share sheet)
+
+    fun sendTextToMac(text: String): Boolean {
+        if (!isLinked()) return false
+        sendCtl(JSONObject().put("t", "clip-to-mac").put("s", text))
+        return true
+    }
+
+    /** Sends shared files to the connected Mac. [progress] gets (fileIndex, percent, done, ok). */
+    fun sendFiles(ctx: Context, uris: List<Uri>, progress: (Int, Int, Boolean, Boolean) -> Unit) {
+        val dc = session?.file
+        if (dc == null || dc.state() != DataChannel.State.OPEN) { progress(0, 0, true, false); return }
+        sendIo.execute {
+            var ok = true
+            uris.forEachIndexed { idx, uri ->
+                try {
+                    var name = "file"
+                    var size = -1L
+                    ctx.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { c ->
+                        if (c.moveToFirst()) {
+                            c.getString(0)?.let { name = it }
+                            if (!c.isNull(1)) size = c.getLong(1)
+                        }
+                    }
+                    val mime = ctx.contentResolver.getType(uri) ?: "application/octet-stream"
+                    val id = randomAlnum(8)
+                    dc.send(DataChannel.Buffer(ByteBuffer.wrap(JSONObject().put("t", "fs").put("id", id).put("name", name)
+                        .put("size", size).put("mime", mime).toString().toByteArray()), false))
+                    var sent = 0L
+                    var lastPct = -1
+                    ctx.contentResolver.openInputStream(uri)?.use { input ->
+                        val buf = ByteArray(16 * 1024)
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n <= 0) break
+                            var waited = 0
+                            while (dc.bufferedAmount() > 1024 * 1024) {
+                                Thread.sleep(15); waited += 15
+                                if (dc.state() != DataChannel.State.OPEN || waited > 60_000) throw IOException("channel closed")
+                            }
+                            dc.send(DataChannel.Buffer(ByteBuffer.wrap(buf.copyOf(n)), true))
+                            sent += n
+                            val pct = if (size > 0) (sent * 100 / size).toInt() else 0
+                            if (pct != lastPct) { lastPct = pct; progress(idx, pct, false, true) }
+                        }
+                    } ?: throw IOException("can't open")
+                    dc.send(DataChannel.Buffer(ByteBuffer.wrap(JSONObject().put("t", "fe").put("id", id).toString().toByteArray()), false))
+                } catch (t: Throwable) {
+                    Log.w(TAG, "send file", t)
+                    ok = false
+                }
+            }
+            progress(uris.size - 1, 100, true, ok)
+        }
+    }
+
+    // ---------------------------------------------------------------- files from the controller (io thread)
 
     private fun openFile(s: Session, id: String, rawName: String, mime: String) {
         closeFile(s, false)
@@ -609,7 +1014,7 @@ class HostService : Service(), Signaling.Listener {
         val pm = getSystemService(PowerManager::class.java)
         wake = pm.newWakeLock(PowerManager.SCREEN_DIM_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP, "LinkDesk:session").apply {
             setReferenceCounted(false)
-            acquire(4 * 60 * 60 * 1000L)
+            acquire(60_000L)
         }
     }
 
@@ -625,23 +1030,17 @@ class HostService : Service(), Signaling.Listener {
         running = false
         connectedTo = null
         sig?.close(); sig = null
-        displayListener?.let { getSystemService(DisplayManager::class.java).unregisterDisplayListener(it) }
-        try { capturer?.stopCapture() } catch (_: Throwable) {}
-        try { capturer?.dispose() } catch (_: Throwable) {}
-        capturer = null
-        try { track?.dispose() } catch (_: Throwable) {}
-        track = null
-        try { source?.dispose() } catch (_: Throwable) {}
-        source = null
-        try { texHelper?.dispose() } catch (_: Throwable) {}
-        texHelper = null
+        unregisterCallWatch()
+        stopCapture()
         try { factory?.dispose() } catch (_: Throwable) {}
         factory = null
         try { eglBase?.release() } catch (_: Throwable) {}
         eglBase = null
         releaseWake()
         io.shutdown()
+        sendIo.shutdown()
         status = "Off"
+        instance = null
         onStatus?.invoke()
         super.onDestroy()
     }

@@ -5,6 +5,7 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -12,20 +13,20 @@ import android.content.res.ColorStateList
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
-import android.media.projection.MediaProjectionConfig
-import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
 import android.provider.Settings
 import android.text.InputType
+import android.text.format.DateUtils
 import android.view.Gravity
 import android.view.View
 import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
 import kotlin.math.roundToInt
@@ -33,8 +34,8 @@ import kotlin.math.roundToInt
 class MainActivity : Activity() {
 
     companion object {
-        private const val REQ_CAPTURE = 11
         private const val REQ_NOTIF = 12
+        private const val REQ_PHONE = 13
         private const val BG = 0xFF0B0D12.toInt()
         private const val CARD = 0xFF151923.toInt()
         private const val LINE = 0xFF242A38.toInt()
@@ -46,15 +47,23 @@ class MainActivity : Activity() {
         private const val OK = 0xFF2FD18B.toInt()
         private const val WARN = 0xFFFFB547.toInt()
         private const val BTN = 0xFF222838.toInt()
+        private val PHONE_PERMS = arrayOf(
+            Manifest.permission.CALL_PHONE, Manifest.permission.READ_PHONE_STATE,
+            Manifest.permission.ANSWER_PHONE_CALLS, Manifest.permission.READ_CONTACTS
+        )
     }
 
+    private lateinit var heroDot: View
+    private lateinit var heroTitle: TextView
+    private lateinit var heroSub: TextView
+    private lateinit var heroBtn: TextView
+    private lateinit var screenBtn: TextView
+    private lateinit var setupTitle: TextView
     private lateinit var pinView: TextView
-    private lateinit var ctlChip: TextView
-    private lateinit var ctlBtn: TextView
-    private lateinit var batChip: TextView
-    private lateinit var batBtn: TextView
-    private lateinit var shareBtn: TextView
-    private lateinit var statusView: TextView
+    private lateinit var pairedBox: LinearLayout
+    private lateinit var swAlways: Switch
+    private lateinit var swAuto: Switch
+    private val rows = ArrayList<Triple<TextView, TextView, () -> Boolean>>()
     private var pinShown = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -64,6 +73,10 @@ class MainActivity : Activity() {
         if (Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIF)
+        if (!Prefs.firstRunDone(this)) {
+            Prefs.setFirstRunDone(this)
+            try { HostService.start(this) } catch (_: Exception) {}
+        }
     }
 
     override fun onResume() {
@@ -77,6 +90,12 @@ class MainActivity : Activity() {
         HostService.onStatus = null
     }
 
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQ_PHONE) HostService.instance?.registerCallWatch()
+        refresh()
+    }
+
     // ------------------------------------------------------------------ UI
 
     private fun build(): View {
@@ -84,30 +103,68 @@ class MainActivity : Activity() {
         scroll.padForSystemBars()
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(22), dp(20), dp(32))
+            setPadding(dp(18), dp(20), dp(18), dp(32))
         }
         scroll.addView(col)
 
         col.addView(row().apply {
             addView(ImageView(context).apply {
                 setImageResource(R.drawable.ic_launcher)
-                layoutParams = LinearLayout.LayoutParams(dp(46), dp(46))
+                layoutParams = LinearLayout.LayoutParams(dp(40), dp(40))
             })
-            addView(text("LinkDesk", 25f, TEXT, true).apply { setPadding(dp(12), 0, 0, 0) })
+            addView(text("LinkDesk", 24f, TEXT, true).apply { setPadding(dp(10), 0, 0, 0) })
         })
-        col.addView(text("Use this phone from your Mac — or your Mac from this phone.", 15f, MUTED).apply {
-            setPadding(0, dp(8), 0, dp(18))
-        })
+        col.addView(space(16))
 
-        // ---- this phone
-        val c1 = card(); col.addView(c1)
-        c1.addView(label("This phone's ID"))
-        c1.addView(text(fmtId(Prefs.deviceId(this)), 30f, TEXT, true).apply {
+        // ---- hero status
+        val hero = card(); col.addView(hero)
+        hero.addView(row().apply {
+            heroDot = View(context).apply {
+                layoutParams = LinearLayout.LayoutParams(dp(12), dp(12)).apply { marginEnd = dp(10) }
+            }
+            addView(heroDot)
+            heroTitle = text("", 19f, TEXT, true)
+            addView(heroTitle)
+        })
+        heroSub = text("", 14f, MUTED).apply { setPadding(0, dp(6), 0, dp(14)) }
+        hero.addView(heroSub)
+        heroBtn = pill("", ACCENT, TEXT, gradient = true).apply { setOnClickListener { toggleOn() } }
+        hero.addView(heroBtn)
+        screenBtn = pill("Share screen now (so your Mac never has to ask)", BTN, TEXT, small = true).apply {
+            setOnClickListener { startActivity(Intent(this@MainActivity, CaptureRequestActivity::class.java)) }
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) }
+        }
+        hero.addView(screenBtn)
+
+        // ---- setup checklist
+        val setup = card(); col.addView(setup)
+        setupTitle = text("", 17f, TEXT, true)
+        setup.addView(setupTitle)
+        setup.addView(text("Each one is a single switch. You only do this once.", 13f, MUTED).apply { setPadding(0, dp(4), 0, dp(8)) })
+        setup.addView(accessRow("Control", "Tap, swipe and type from your Mac", "Turn on", { ControlService.isEnabled(this) }) { openAccessibility() })
+        setup.addView(accessRow("Notifications", "See and reply to WhatsApp & messages on your Mac", "Turn on", { NotifService.isEnabled(this) }) { openNotifAccess() })
+        setup.addView(accessRow("Calls & contacts", "Answer, hang up and call from your Mac", "Allow", { phonePermsGranted() }) { requestPermissions(PHONE_PERMS, REQ_PHONE) })
+        setup.addView(accessRow("Keep running", "Stops Android from closing LinkDesk", "Allow", {
+            getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)
+        }) { askBattery() })
+
+        // ---- paired Macs
+        val paired = card(); col.addView(paired)
+        paired.addView(text("Your Macs", 17f, TEXT, true))
+        pairedBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, dp(6), 0, 0) }
+        paired.addView(pairedBox)
+
+        // ---- pair a new Mac
+        val pair = card(); col.addView(pair)
+        pair.addView(text("Pair a new Mac", 17f, TEXT, true))
+        pair.addView(text("On your Mac open LinkDesk → Pair phone, and type these once.", 13f, MUTED).apply { setPadding(0, dp(4), 0, dp(12)) })
+        pair.addView(label("Phone ID"))
+        pair.addView(text(fmtId(Prefs.deviceId(this)), 28f, TEXT, true).apply {
             letterSpacing = 0.08f
             setOnClickListener { copy(Prefs.deviceId(this@MainActivity)); toast("ID copied") }
         })
-        c1.addView(space(12))
-        c1.addView(label("PIN"))
+        pair.addView(space(10))
+        pair.addView(label("PIN"))
         val pinRow = row()
         pinView = text("", 22f, TEXT, true).apply {
             letterSpacing = 0.12f
@@ -119,34 +176,18 @@ class MainActivity : Activity() {
         pinRow.addView(showBtn)
         pinRow.addView(space(8, horizontal = true))
         pinRow.addView(pill("Change", BTN, TEXT, small = true).apply { setOnClickListener { changePin() } })
-        c1.addView(pinRow)
-        c1.addView(text("Type this ID and PIN in LinkDesk on your Mac to control this phone.", 13f, MUTED).apply {
-            setPadding(0, dp(10), 0, 0)
-        })
+        pair.addView(pinRow)
 
-        // ---- let the Mac control this phone
-        val c2 = card(); col.addView(c2)
-        c2.addView(text("Let your Mac control this phone", 17f, TEXT, true))
-        c2.addView(space(12))
-        ctlChip = chip()
-        ctlBtn = pill("Turn on", ACCENT, TEXT, small = true).apply { setOnClickListener { openAccessibility() } }
-        c2.addView(stepRow("1", "Allow control", "Lets your Mac tap and type here", ctlChip, ctlBtn))
-        c2.addView(space(10))
-        batChip = chip()
-        batBtn = pill("Allow", ACCENT, TEXT, small = true).apply { setOnClickListener { askBattery() } }
-        c2.addView(stepRow("2", "Keep running", "Stops Android from closing LinkDesk", batChip, batBtn))
-        c2.addView(space(16))
-        shareBtn = pill("Start sharing this phone", ACCENT, TEXT, gradient = true).apply { setOnClickListener { toggleShare() } }
-        c2.addView(shareBtn)
-        statusView = text("", 14f, MUTED).apply { setPadding(0, dp(10), 0, 0); gravity = Gravity.CENTER_HORIZONTAL }
-        c2.addView(statusView)
+        // ---- options
+        val opts = card(); col.addView(opts)
+        opts.addView(text("Options", 17f, TEXT, true))
+        swAlways = switchRow(opts, "Start automatically", "Turn LinkDesk on when the phone restarts") { Prefs.setAlwaysOn(this, it) }
+        swAuto = switchRow(opts, "Let my Mac start screen sharing", "Your paired Mac can show your screen without you tapping “Start”") { Prefs.setAutoAccept(this, it) }
 
         // ---- control the Mac
         val c3 = card(); col.addView(c3)
-        c3.addView(text("Control your Mac from this phone", 17f, TEXT, true))
-        c3.addView(text("Open LinkDesk on the Mac, then type its ID and PIN here.", 14f, MUTED).apply {
-            setPadding(0, dp(6), 0, dp(14))
-        })
+        c3.addView(text("Use your Mac from this phone", 17f, TEXT, true))
+        c3.addView(text("Open LinkDesk on the Mac, then type the Mac's ID and PIN.", 13f, MUTED).apply { setPadding(0, dp(4), 0, dp(12)) })
         c3.addView(pill("Open remote screen", BTN, TEXT).apply {
             setOnClickListener { startActivity(Intent(this@MainActivity, ControllerActivity::class.java)) }
         })
@@ -157,7 +198,7 @@ class MainActivity : Activity() {
         c4.addView(text("Connection booster (optional)  ▾", 15f, MUTED).apply {
             setOnClickListener { box.visibility = if (box.visibility == View.GONE) View.VISIBLE else View.GONE }
         })
-        box.addView(text("A free relay is already built in. Only add your own TURN server if connections are slow or fail. It is shared automatically with whoever connects with your PIN.", 13f, MUTED).apply {
+        box.addView(text("A free relay is already built in. Only add your own TURN server if connections are slow or fail.", 13f, MUTED).apply {
             setPadding(0, dp(8), 0, dp(8))
         })
         val fUrl = field("turn:server:3478", Prefs.turnUrl(this))
@@ -167,72 +208,95 @@ class MainActivity : Activity() {
         box.addView(pill("Save", BTN, TEXT, small = true).apply {
             setOnClickListener {
                 Prefs.setTurn(this@MainActivity, fUrl.text.toString(), fUser.text.toString(), fPass.text.toString())
-                toast(if (HostService.running) "Saved. Stop and start sharing to use it." else "Saved")
+                toast("Saved")
             }
         })
         c4.addView(box)
 
-        col.addView(text("LinkDesk only shares while the “LinkDesk is sharing” notification is showing. Nobody can connect without your PIN.", 12f, MUTED).apply {
+        col.addView(text("Nobody can connect without your PIN or a Mac you paired. Turn LinkDesk off any time from its notification.", 12f, MUTED).apply {
             setPadding(dp(4), dp(4), dp(4), 0)
         })
         return scroll
     }
 
     private fun refresh() {
+        val running = HostService.running
+        val who = HostService.connectedTo
+        val (dotColor, title, sub) = when {
+            !running -> Triple(MUTED, "LinkDesk is off", "Turn it on so your Mac can reach this phone.")
+            who != null -> Triple(OK, "Connected to $who", if (HostService.screenOn) "Your screen can be shown on the Mac." else "Notifications, calls and files are linked.")
+            else -> Triple(ACCENT, "Ready", "Your Mac can connect any time. ${HostService.status}")
+        }
+        heroDot.background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(dotColor) }
+        heroTitle.text = title
+        heroSub.text = sub
+        heroBtn.text = if (running) "Turn off" else "Turn on"
+        screenBtn.visibility = if (running && !HostService.screenOn) View.VISIBLE else View.GONE
+
+        var done = 0
+        rows.forEach { (chip, btn, check) ->
+            val on = check()
+            if (on) done++
+            chip.text = if (on) "On ✓" else "Off"
+            chip.setTextColor(if (on) OK else WARN)
+            chip.background = GradientDrawable().apply { setColor(if (on) 0x222FD18B else 0x22FFB547); cornerRadius = dp(10).toFloat() }
+            btn.visibility = if (on) View.GONE else View.VISIBLE
+        }
+        setupTitle.text = if (done == rows.size) "All set ✓" else "Set up access  ($done of ${rows.size})"
+
         val pin = Prefs.pin(this)
         pinView.text = if (pinShown) pin else "•".repeat(pin.length.coerceAtMost(8))
-        val ctlOn = ControlService.isEnabled(this)
-        setChip(ctlChip, ctlOn)
-        ctlBtn.visibility = if (ctlOn) View.GONE else View.VISIBLE
-        val batOk = getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)
-        setChip(batChip, batOk)
-        batBtn.visibility = if (batOk) View.GONE else View.VISIBLE
-        val running = HostService.running
-        shareBtn.text = if (running) "Stop sharing" else "Start sharing this phone"
-        val who = HostService.connectedTo
-        statusView.text = when {
-            who != null -> "● Being controlled by $who"
-            running -> "● ${HostService.status}"
-            else -> "Sharing is off"
+        swAlways.isChecked = Prefs.alwaysOn(this)
+        swAuto.isChecked = Prefs.autoAccept(this)
+
+        pairedBox.removeAllViews()
+        val list = Prefs.pairedList(this)
+        if (list.isEmpty()) {
+            pairedBox.addView(text("No Mac paired yet. Pair one below — after that it connects by itself.", 13f, MUTED))
+        } else list.forEach { p ->
+            pairedBox.addView(row().apply {
+                setPadding(0, dp(8), 0, dp(8))
+                addView(LinearLayout(context).apply {
+                    orientation = LinearLayout.VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+                    addView(text("💻  " + p.name, 15f, TEXT, true))
+                    addView(text("Paired " + DateUtils.getRelativeTimeSpanString(p.added), 12f, MUTED))
+                })
+                addView(pill("Remove", BTN, TEXT, small = true).apply {
+                    setOnClickListener {
+                        AlertDialog.Builder(this@MainActivity, android.R.style.Theme_Material_Dialog_Alert)
+                            .setTitle("Remove ${p.name}?")
+                            .setMessage("It will need the ID and PIN again to connect.")
+                            .setPositiveButton("Remove") { _, _ -> Prefs.removePaired(this@MainActivity, p.did); refresh() }
+                            .setNegativeButton("Cancel", null).show()
+                    }
+                })
+            })
         }
-        statusView.setTextColor(if (who != null) OK else if (running) ACCENT else MUTED)
     }
 
     // ------------------------------------------------------------------ actions
 
-    private fun toggleShare() {
+    private fun toggleOn() {
         if (HostService.running) {
             stopService(Intent(this, HostService::class.java))
-            statusView.postDelayed({ refresh() }, 400)
-            return
+            heroBtn.postDelayed({ refresh() }, 400)
+        } else {
+            HostService.start(this)
+            heroBtn.postDelayed({ refresh() }, 600)
         }
-        if (!ControlService.isEnabled(this)) toast("Tip: also turn on “Allow control” so your Mac can tap and type.")
-        val mpm = getSystemService(MediaProjectionManager::class.java)
-        val intent = if (Build.VERSION.SDK_INT >= 34) {
-            mpm.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
-        } else mpm.createScreenCaptureIntent()
-        try { startActivityForResult(intent, REQ_CAPTURE) } catch (e: Exception) { toast("Screen sharing is not available on this phone") }
     }
 
-    @Deprecated("Deprecated in Java")
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == REQ_CAPTURE) {
-            if (resultCode == RESULT_OK && data != null) {
-                startForegroundService(Intent(this, HostService::class.java).putExtra(HostService.EXTRA_DATA, data))
-                statusView.postDelayed({ refresh() }, 500)
-            } else toast("Sharing was not started")
-        }
-    }
+    private fun phonePermsGranted() = PHONE_PERMS.all { checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }
 
     private fun openAccessibility() {
         AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
-            .setTitle("Allow control")
+            .setTitle("Turn on Control")
             .setMessage(
                 "On the next screen:\n\n" +
-                    "1. Tap “LinkDesk remote control” (it may be under “Downloaded apps” or “Installed apps”).\n" +
+                    "1. Tap “Installed apps” (or “Downloaded apps”), then “LinkDesk remote control”.\n" +
                     "2. Turn it on and tap Allow.\n\n" +
-                    "If it is greyed out or says “Restricted setting”: tap “Open App info” below, tap ⋮ at the top right, choose “Allow restricted settings”, then try again."
+                    "If it says “Restricted setting”: tap “Open App info” below, tap ⋮ at the top right, choose “Allow restricted settings”, then try again."
             )
             .setPositiveButton("Open settings") { _, _ ->
                 try { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) } catch (_: Exception) {}
@@ -242,6 +306,18 @@ class MainActivity : Activity() {
             }
             .setNegativeButton("Cancel", null)
             .show()
+    }
+
+    private fun openNotifAccess() {
+        try {
+            if (Build.VERSION.SDK_INT >= 30) {
+                startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS)
+                    .putExtra(Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME, ComponentName(this, NotifService::class.java).flattenToString()))
+            } else startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+        } catch (_: Exception) {
+            try { startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) } catch (_: Exception) {}
+        }
+        toast("Turn on “LinkDesk notifications”. If it's greyed out, use App info → ⋮ → Allow restricted settings.")
     }
 
     private fun askBattery() {
@@ -263,7 +339,7 @@ class MainActivity : Activity() {
         val wrap = LinearLayout(this).apply { setPadding(dp(22), dp(8), dp(22), 0); addView(input, LinearLayout.LayoutParams(-1, -2)) }
         AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
             .setTitle("Change PIN")
-            .setMessage("At least 6 characters. A longer password is safer.")
+            .setMessage("At least 6 characters. Macs you already paired keep working.")
             .setView(wrap)
             .setPositiveButton("Save") { _, _ ->
                 val v = input.text.toString().trim()
@@ -289,7 +365,7 @@ class MainActivity : Activity() {
 
     private fun card() = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
-        background = GradientDrawable().apply { setColor(CARD); cornerRadius = dp(18).toFloat(); setStroke(dp(1), LINE) }
+        background = GradientDrawable().apply { setColor(CARD); cornerRadius = dp(20).toFloat(); setStroke(dp(1), LINE) }
         setPadding(dp(18), dp(18), dp(18), dp(18))
         layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(14) }
     }
@@ -315,33 +391,41 @@ class MainActivity : Activity() {
         else { setPadding(dp(16), dp(15), dp(16), dp(15)); layoutParams = LinearLayout.LayoutParams(-1, -2) }
     }
 
-    private fun chip() = TextView(this).apply {
-        textSize = 12f
-        typeface = Typeface.DEFAULT_BOLD
-        setPadding(dp(10), dp(4), dp(10), dp(4))
-        layoutParams = LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(8) }
+    private fun accessRow(title: String, sub: String, action: String, check: () -> Boolean, onClick: () -> Unit): View {
+        val chip = TextView(this).apply {
+            textSize = 12f
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(dp(10), dp(4), dp(10), dp(4))
+            layoutParams = LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(8) }
+        }
+        val btn = pill(action, ACCENT, TEXT, small = true).apply { setOnClickListener { onClick() } }
+        rows += Triple(chip, btn, check)
+        return row().apply {
+            setPadding(0, dp(9), 0, dp(9))
+            addView(LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+                addView(text(title, 15f, TEXT, true))
+                addView(text(sub, 12f, MUTED))
+            })
+            addView(chip)
+            addView(btn)
+        }
     }
 
-    private fun setChip(v: TextView, on: Boolean) {
-        v.text = if (on) "On ✓" else "Off"
-        v.setTextColor(if (on) OK else WARN)
-        v.background = GradientDrawable().apply { setColor(if (on) 0x222FD18B else 0x22FFB547); cornerRadius = dp(10).toFloat() }
-    }
-
-    private fun stepRow(num: String, title: String, sub: String, chip: TextView, btn: TextView) = row().apply {
-        addView(text(num, 14f, TEXT, true).apply {
-            gravity = Gravity.CENTER
-            background = GradientDrawable().apply { setColor(BTN); cornerRadius = dp(14).toFloat() }
-            layoutParams = LinearLayout.LayoutParams(dp(28), dp(28)).apply { marginEnd = dp(12) }
+    private fun switchRow(parent: LinearLayout, title: String, sub: String, onChange: (Boolean) -> Unit): Switch {
+        val sw = Switch(this).apply { setOnCheckedChangeListener { _, v -> onChange(v) } }
+        parent.addView(row().apply {
+            setPadding(0, dp(10), 0, dp(4))
+            addView(LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+                addView(text(title, 15f, TEXT, true))
+                addView(text(sub, 12f, MUTED))
+            })
+            addView(sw)
         })
-        addView(LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
-            addView(text(title, 15f, TEXT, true))
-            addView(text(sub, 12f, MUTED))
-        })
-        addView(chip)
-        addView(btn)
+        return sw
     }
 
     private fun field(hint: String, value: String, password: Boolean = false) = EditText(this).apply {

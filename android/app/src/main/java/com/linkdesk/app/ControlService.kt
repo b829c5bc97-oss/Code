@@ -33,11 +33,88 @@ class ControlService : AccessibilityService() {
         }
     }
 
+    private val handler = android.os.Handler(android.os.Looper.getMainLooper())
+    @Volatile private var autoAcceptUntil = 0L
+    @Volatile private var waSendUntil = 0L
+
     override fun onServiceConnected() { instance = this }
     override fun onUnbind(intent: Intent?): Boolean { instance = null; return super.onUnbind(intent) }
     override fun onDestroy() { instance = null; super.onDestroy() }
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
     override fun onInterrupt() {}
+
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        val now = System.currentTimeMillis()
+        if (now < autoAcceptUntil) tryAutoAccept()
+        if (now < waSendUntil) tryWhatsAppSend()
+    }
+
+    /** For ~20 s, press "Start" on Android's screen-share prompt (only used for a paired Mac). */
+    fun armAutoAccept() {
+        autoAcceptUntil = System.currentTimeMillis() + 20_000
+        poll { System.currentTimeMillis() < autoAcceptUntil && tryAutoAccept().not() }
+    }
+
+    /** For ~15 s, press WhatsApp's Send button once the chat opens. */
+    fun armWhatsAppSend() {
+        waSendUntil = System.currentTimeMillis() + 15_000
+        poll { System.currentTimeMillis() < waSendUntil && tryWhatsAppSend().not() }
+    }
+
+    private fun poll(again: () -> Boolean) {
+        val r = object : Runnable { override fun run() { if (again()) handler.postDelayed(this, 300) } }
+        handler.postDelayed(r, 300)
+    }
+
+    private val acceptIds = listOf("android:id/button1", "com.android.systemui:id/button1", "com.android.systemui:id/accept")
+    private val acceptLabels = setOf("start now", "start", "share screen", "start sharing", "share", "allow", "begin now")
+
+    private fun allRoots(): List<AccessibilityNodeInfo> {
+        val roots = ArrayList<AccessibilityNodeInfo>()
+        try { windows?.forEach { w -> w.root?.let { roots.add(it) } } } catch (_: Throwable) {}
+        rootInActiveWindow?.let { roots.add(it) }
+        return roots
+    }
+
+    private fun tryAutoAccept(): Boolean {
+        for (root in allRoots()) {
+            val pkg = root.packageName?.toString() ?: ""
+            if (pkg != "android" && !pkg.contains("systemui") && !pkg.contains("permissioncontroller")) continue
+            for (id in acceptIds) {
+                root.findAccessibilityNodeInfosByViewId(id)?.firstOrNull { it.isEnabled }?.let { node ->
+                    if (clickable(node)) { autoAcceptUntil = 0; return true }
+                }
+            }
+            for (label in acceptLabels) {
+                root.findAccessibilityNodeInfosByText(label)?.firstOrNull { (it.text?.toString() ?: "").trim().lowercase() == label }?.let { node ->
+                    if (clickable(node)) { autoAcceptUntil = 0; return true }
+                }
+            }
+        }
+        return false
+    }
+
+    private fun tryWhatsAppSend(): Boolean {
+        for (root in allRoots()) {
+            val pkg = root.packageName?.toString() ?: ""
+            if (!pkg.startsWith("com.whatsapp")) continue
+            val node = root.findAccessibilityNodeInfosByViewId("$pkg:id/send")?.firstOrNull()
+                ?: root.findAccessibilityNodeInfosByText("Send")?.firstOrNull { it.contentDescription?.toString().equals("Send", true) }
+            if (node != null && clickable(node)) { waSendUntil = 0; return true }
+        }
+        return false
+    }
+
+    /** Clicks the node or its nearest clickable parent. */
+    private fun clickable(node: AccessibilityNodeInfo): Boolean {
+        var n: AccessibilityNodeInfo? = node
+        var depth = 0
+        while (n != null && depth < 5) {
+            if (n.isClickable) return n.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            n = n.parent
+            depth++
+        }
+        return false
+    }
 
     /** @return false if the action could not be done (e.g. no text box focused). */
     fun handle(m: JSONObject): Boolean = when (m.optString("t")) {

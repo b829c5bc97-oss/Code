@@ -394,13 +394,17 @@ async function onOffer(p) {
   pc = new RTCPeerConnection({ iceServers: ice });
   pc.ontrack = e => { $('v').srcObject = e.streams[0] || new MediaStream([e.track]); };
   pc.ondatachannel = e => {
-    if (e.channel.label === 'ctl') { ctl = e.channel; ctl.onmessage = onCtl; ctl.onopen = () => {}; }
+    if (e.channel.label === 'ctl') {
+      ctl = e.channel; ctl.onmessage = onCtl;
+      const ready = () => send({ t: 'mirror', on: true });
+      if (ctl.readyState === 'open') ready(); else ctl.onopen = ready;
+    }
     else if (e.channel.label === 'file') { fch = e.channel; fch.binaryType = 'arraybuffer'; fch.bufferedAmountLowThreshold = 256 * 1024; fch.onmessage = onFileMsg; }
   };
   pc.onicecandidate = e => { if (e.candidate && sig) sig.send('OFFER', hostPeer, { k: 'ice', c: e.candidate.toJSON() }); };
   pc.onconnectionstatechange = () => {
     const s = pc && pc.connectionState;
-    if (s === 'connected') { hideOverlay(); setDot('ok'); }
+    if (s === 'connected') { if (hostOs === 'android' && !v.videoWidth) showOverlay('Starting the phone screen…'); else hideOverlay(); setDot('ok'); }
     else if (s === 'disconnected') { showOverlay('Connection unstable… trying to recover'); setDot('warn'); }
     else if (s === 'failed') { showOverlay('Connection failed. Tap ✕ and reconnect. On mobile data you may need the connection booster.', false); setDot('bad'); }
   };
@@ -453,7 +457,14 @@ function onCtl(e) {
   let m; try { m = JSON.parse(e.data); } catch (_) { return; }
   if (m.t === 'info') { info = { w: m.w || info.w, h: m.h || info.h }; if (m.name) { hostName = m.name; $('whoName').textContent = hostName + (m.bat != null ? ' · ' + m.bat + '%' : ''); } layout(); }
   else if (m.t === 'warn') toast(m.s, 4500);
+  else if (m.t === 'mirror') {
+    if (m.state === 'on') { if (v.videoWidth) hideOverlay(); else showOverlay('Starting the phone screen…'); }
+    else if (m.state === 'asking') showOverlay('Asking the phone to share its screen… If nothing happens, tap “Start now” on the phone.');
+    else if (m.state === 'denied') showOverlay('The phone didn\'t allow screen sharing. In LinkDesk on the phone tap “Share screen now”, then connect again.', false);
+    else if (m.state === 'off') showOverlay('Screen sharing stopped on the phone.', false);
+  }
 }
+v.addEventListener('resize', () => { if (sessionLive && v.videoWidth && pc && pc.connectionState === 'connected') hideOverlay(); });
 
 /* ---------- layout: fit the real screen area into the stage, crop letterbox ---------- */
 const v = $('v'), frame = $('frame'), stage = $('stage');

@@ -77,6 +77,40 @@ object Prefs {
 
     fun firstRunDone(c: Context) = sp(c).getBoolean("firstRun", false)
     fun setFirstRunDone(c: Context) = sp(c).edit().putBoolean("firstRun", true).apply()
+
+    /** Start LinkDesk automatically when the phone turns on. */
+    fun alwaysOn(c: Context) = sp(c).getBoolean("alwaysOn", true)
+    fun setAlwaysOn(c: Context, v: Boolean) = sp(c).edit().putBoolean("alwaysOn", v).apply()
+
+    /** Let a paired Mac start screen sharing without anyone tapping the phone. */
+    fun autoAccept(c: Context) = sp(c).getBoolean("autoAccept", true)
+    fun setAutoAccept(c: Context, v: Boolean) = sp(c).edit().putBoolean("autoAccept", v).apply()
+
+    data class Paired(val did: String, val name: String, val key: String, val added: Long)
+
+    fun pairedList(c: Context): List<Paired> {
+        val arr = try { JSONArray(sp(c).getString("paired", "[]")) } catch (_: Exception) { JSONArray() }
+        return (0 until arr.length()).mapNotNull { i ->
+            val o = arr.optJSONObject(i) ?: return@mapNotNull null
+            Paired(o.optString("did"), o.optString("name"), o.optString("key"), o.optLong("added"))
+        }.filter { it.did.isNotBlank() && it.key.isNotBlank() }
+    }
+
+    private fun savePaired(c: Context, list: List<Paired>) {
+        val arr = JSONArray()
+        list.forEach { arr.put(JSONObject().put("did", it.did).put("name", it.name).put("key", it.key).put("added", it.added)) }
+        sp(c).edit().putString("paired", arr.toString()).apply()
+    }
+
+    /** Remembers a controller (e.g. a Mac) and returns the secret key it should use from now on. */
+    fun addPaired(c: Context, did: String, name: String): String {
+        val key = randomHex(32)
+        savePaired(c, pairedList(c).filter { it.did != did } + Paired(did, name.take(60), key, System.currentTimeMillis()))
+        return key
+    }
+
+    fun removePaired(c: Context, did: String) = savePaired(c, pairedList(c).filter { it.did != did })
+    fun findPaired(c: Context, did: String) = pairedList(c).firstOrNull { it.did == did }
 }
 
 fun fmtId(id: String) = id.chunked(3).joinToString(" ")
