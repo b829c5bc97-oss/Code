@@ -97,6 +97,16 @@
   #toast.show{opacity:1}
   #drop{position:absolute;inset:8px;border:2px dashed var(--accent);border-radius:24px;display:grid;place-items:center;background:rgba(79,140,255,.12);font-weight:700;z-index:8;pointer-events:none}
   #kbd{position:fixed;left:-1000px;top:0;width:10px;height:10px;opacity:0}
+  /* web (any browser) */
+  body.web{background:radial-gradient(120% 90% at 50% 0%,#1a2246 0%,#07080c 65%)}
+  body.web #shell{inset:auto}
+  body.web.small #shell{inset:0;border-radius:0;border:0;padding:0 4px}
+  body.web.small #stage{border-radius:14px}
+  body.web #top,body.web #nav{-webkit-app-region:no-drag}
+  #webFoot{position:fixed;left:0;right:0;bottom:8px;text-align:center;color:#7e869a;font-size:11.5px}
+  #webFoot a{color:#9fb6ff;text-decoration:none;margin:0 6px}
+  body.web.small #webFoot{display:none}
+  #bQ{font-size:10px;font-weight:800;width:auto;padding:0 6px;letter-spacing:.3px}
 </style>
 </head>
 <body>
@@ -107,6 +117,7 @@
     <button class="ib" id="bCall" title="Call"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1.9.4 1.8.7 2.7a2 2 0 0 1-.5 2.1L8 9.8a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.6 2.7.7a2 2 0 0 1 1.7 2z"/></svg></button>
     <button class="ib" id="bMsg" title="WhatsApp message"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.4 8.4 0 0 1-12.4 7.4L3 21l2.1-5.6A8.4 8.4 0 1 1 21 11.5z"/></svg></button>
     <button class="ib" id="bFile" title="Send files to phone"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21.4 11.1 12.2 20.3a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5"/></svg></button>
+    <button class="ib" id="bQ" title="Data saver: lower quality for slow or mobile internet">HD</button>
     <button class="ib" id="bPin" title="Keep on top"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"/><path d="M9 10.8V5h6v5.8l2 3.2H7z"/><path d="M8 5h8"/></svg></button>
     <button class="ib" id="bHide" title="Close (stays connected)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
   </div>
@@ -121,6 +132,7 @@
       <ol class="steps"><li>Open <b>LinkDesk</b> on your phone and turn it on.</li><li>Type the <b>Phone ID</b> and <b>PIN</b> it shows.</li></ol>
       <input class="field" id="pairId" placeholder="Phone ID" inputmode="numeric" maxlength="11">
       <input class="field" id="pairPin" type="password" placeholder="PIN">
+      <label class="ck hidden" id="rememberRow"><input type="checkbox" id="pairRemember"> Remember this browser (only on your own computer)</label>
       <button class="btn pri" id="pairGo" style="width:100%">Pair</button>
       <div class="err" id="pairErr"></div>
       <div class="sub">You only do this once. After that your phone connects by itself.</div>
@@ -184,6 +196,7 @@
   </div>
 </div>
 <textarea id="kbd"></textarea>
+<div id="webFoot" class="hidden">LinkDesk · <a href="controller.html">Control a Mac instead</a>·<a href="https://github.com/b829c5bc97-oss/Code/releases/tag/latest" target="_blank" rel="noopener">Get the apps</a></div>
 <input type="file" id="filePick" multiple class="hidden">
 
 <script>
@@ -198,6 +211,64 @@ const DEFAULT_ICE = [{ urls: 'stun:stun.l.google.com:19302' }, { urls: 'stun:stu
 const $ = id => document.getElementById(id);
 const clamp = (v, a = 0, b = 1) => Math.min(b, Math.max(a, v));
 const rand = n => Array.from(crypto.getRandomValues(new Uint8Array(n)), b => (b % 36).toString(36)).join('');
+const ELECTRON = !!window.ld;
+const store = {
+  get(k, d) { try { const v = localStorage.getItem('linkdesk.web.' + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
+  set(k, v) { try { localStorage.setItem('linkdesk.web.' + k, JSON.stringify(v)); } catch (e) {} }
+};
+/* In a normal browser there's no Mac app around us, so this stands in for it:
+   pairing is kept in this browser only if "Remember" is ticked, notifications use the
+   browser's own, and files from the phone download straight away. */
+function browserName() {
+  const ua = navigator.userAgent;
+  const b = /Edg\//.test(ua) ? 'Edge' : /Firefox\//.test(ua) ? 'Firefox' : /Chrome\//.test(ua) ? 'Chrome' : /Safari\//.test(ua) ? 'Safari' : 'Browser';
+  const o = /Windows/.test(ua) ? 'Windows' : /iPhone|iPad/.test(ua) ? 'iPhone' : /Android/.test(ua) ? 'Android' : /Mac OS X/.test(ua) ? 'Mac' : /Linux/.test(ua) ? 'Linux' : '';
+  return o ? `${b} on ${o}` : b;
+}
+function webNotify(title, body, icon, onClick) {
+  try {
+    if (!('Notification' in window) || Notification.permission !== 'granted' || !document.hidden) return;
+    const n = new Notification(title, { body, icon: icon ? 'data:image/png;base64,' + icon : undefined });
+    n.onclick = () => { window.focus(); if (onClick) onClick(); n.close(); };
+  } catch (e) {}
+}
+if (!ELECTRON) {
+  const L = {}, files = new Map();
+  const emit = (ch, d) => { if (L[ch]) L[ch](d); };
+  let did = store.get('did'); if (!did) { did = 'web-' + rand(14); store.set('did', did); }
+  window.ld = {
+    send(ch, d) {
+      switch (ch) {
+        case 'phone:status': document.title = d.state === 'connected' ? `● ${d.name || 'Phone'} — LinkDesk` : 'LinkDesk — your phone'; break;
+        case 'phone:notify': webNotify(d.title || d.app, d.text, d.icon, () => emit('phone:notif-open', { key: d.key })); break;
+        case 'phone:call': if (d.state === 'ringing') webNotify('Incoming call — ' + (d.name || 'Unknown'), 'Answer in the LinkDesk tab', '', null); break;
+        case 'clip:set': try { navigator.clipboard.writeText(d).catch(() => {}); } catch (e) {} break;
+        case 'file:start': files.set(d.id, { name: d.name, parts: [] }); break;
+        case 'file:chunk': { const f = files.get(d.id); if (f) f.parts.push(d.data); break; }
+        case 'file:end': {
+          const f = files.get(d.id); files.delete(d.id);
+          if (f && d.ok) {
+            const url = URL.createObjectURL(new Blob(f.parts));
+            const a = document.createElement('a'); a.href = url; a.download = f.name || 'file';
+            document.body.appendChild(a); a.click(); a.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 60000);
+            emit('file:done', { id: d.id, ok: true, where: 'the Downloads folder of that computer' });
+          }
+          break;
+        }
+      }
+    },
+    async invoke(ch, d) {
+      if (ch === 'pair:get') return { phone: store.get('phone', null), did, macName: browserName(), clipSync: false, notifs: true };
+      if (ch === 'pair:save') { store.set('phone', d); return true; }
+      if (ch === 'pair:forget') { store.set('phone', null); return true; }
+      return null;
+    },
+    on(ch, cb) { L[ch] = cb; }
+  };
+  document.addEventListener('visibilitychange', () => emit('phone:visible', !document.hidden));
+  setTimeout(() => emit('phone:visible', !document.hidden), 0);
+}
 const r4 = n => Math.round(n * 10000) / 10000;
 const fmtId = s => String(s).replace(/\D/g, '').slice(0, 9).replace(/(\d{3})(?=\d)/g, '$1 ');
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -269,11 +340,14 @@ let authMode = 'key', authSecret = '', pendingIce = [], remoteSet = false, conne
 let visible = false, info = { w: 1080, h: 2400 }, phoneName = 'Phone', bat = null, mirrorState = 'off', statsT = 0;
 const notifs = new Map();
 let unseen = 0, callInfo = { state: 'idle', name: '' };
+let sessionCreds = null;              // browser not remembered: reconnect with the PIN for this visit only
+let dataSaver = store.get('dataSaver', false);
+const remember = () => ELECTRON || $('pairRemember').checked;
 
 function setStatus(state, text) {
   const color = state === 'connected' ? 'var(--ok)' : state === 'offline' || state === 'error' ? 'var(--bad)' : state === 'unpaired' ? 'var(--muted)' : 'var(--warn)';
   $('dot').style.background = color;
-  $('name').textContent = S.phone ? (S.phone.name || phoneName) : 'LinkDesk';
+  $('name').textContent = S.phone ? (S.phone.name || phoneName) : sessionCreds ? phoneName : 'LinkDesk';
   $('bat').textContent = bat != null && state === 'connected' ? bat + '%' : '';
   $('dot').title = text || '';
   ld.send('phone:status', { state, text: text || '', name: S.phone ? S.phone.name : '', bat });
@@ -292,7 +366,7 @@ function showLayer(which, title, sub, opts = {}) {
 }
 
 function refreshScreen() {
-  if (!S.phone) { showLayer('pair'); return; }
+  if (!S.phone && !sessionCreds) { showLayer('pair'); return; }
   if (!live) return;
   if (!visible) return;
   if (mirrorState === 'on' && v.videoWidth) showLayer('none');
@@ -327,7 +401,7 @@ async function connect(mode, id, secret) {
 function fail(why, detail) {
   connecting = false;
   cleanup();
-  if (authMode === 'pin') {
+  if (authMode === 'pin' && !sessionCreds) {
     $('pairGo').disabled = false; $('pairGo').textContent = 'Pair';
     $('pairErr').textContent = detail || (why === 'server' ? 'Could not reach the LinkDesk server. Check your internet.' : why === 'offline' || why === 'timeout' ? 'Your phone did not answer. Is LinkDesk turned on there?' : 'Could not pair.');
     setStatus('unpaired', 'Not paired');
@@ -340,16 +414,20 @@ function fail(why, detail) {
 }
 
 function scheduleRetry() {
-  if (!S.phone) return;
+  if (!S.phone && !sessionCreds) return;
   clearTimeout(retryT);
   retryT = setTimeout(tryLink, retryDelay);
   retryDelay = Math.min(Math.round(retryDelay * 1.6), visible ? 10000 : 30000);
 }
-function tryLink() { if (S.phone && !live && !connecting) connect('key', S.phone.id, S.phone.key); }
+function tryLink() {
+  if (live || connecting) return;
+  if (S.phone) connect('key', S.phone.id, S.phone.key);
+  else if (sessionCreds) connect('pin', sessionCreds.id, sessionCreds.pin);
+}
 
 async function onSig(m) {
   if (m.src !== hostPeer) return;
-  if (m.type === 'EXPIRE') return fail('offline');
+  if (m.type === 'EXPIRE') return fail(authMode === 'pin' && !sessionCreds ? 'offline' : 'offline');
   if (m.type === 'LEAVE') { if (live) phoneGone(); return; }
   const p = m.payload || {};
   switch (p.k) {
@@ -364,7 +442,10 @@ async function onSig(m) {
         S.phone = null; await ld.invoke('pair:forget');
         $('pairErr').textContent = 'Your phone no longer recognises this Mac. Pair again.';
         showLayer('pair'); setStatus('unpaired', 'Not paired');
-      } else fail('denied', p.why === 'locked' ? 'Too many wrong PINs. Wait 10 minutes.' : p.why === 'pin' ? 'Wrong PIN.' : 'That took too long — try again.');
+      } else {
+        if (p.why === 'pin' && sessionCreds) { sessionCreds = null; showLayer('pair'); }
+        fail('denied', p.why === 'locked' ? 'Too many wrong PINs. Wait 10 minutes.' : p.why === 'pin' ? 'Wrong PIN.' : 'That took too long — try again.');
+      }
       break;
     case 'sdp': await onOffer(p); break;
     case 'ice':
@@ -412,8 +493,15 @@ async function onOffer(p) {
 
 function onCtlOpen() {
   send({ t: 'sub', notif: true });
+  send({ t: 'quality', save: dataSaver });
   send({ t: 'mirror', on: visible });
-  if (authMode === 'pin') send({ t: 'pair-req', did: S.did, name: S.macName });
+  if (authMode === 'pin' && !S.phone) {
+    if (remember()) send({ t: 'pair-req', did: S.did, name: S.macName });
+    else {
+      sessionCreds = { id: hostPeer.slice(CFG.prefix.length), pin: authSecret };
+      $('pairGo').disabled = false; $('pairGo').textContent = ELECTRON ? 'Pair' : 'Open my phone'; $('pairErr').textContent = '';
+    }
+  }
 }
 
 async function updateStats() {
@@ -435,7 +523,7 @@ function onCtl(e) {
   let m; try { m = JSON.parse(e.data); } catch (_) { return; }
   switch (m.t) {
     case 'info':
-      if (m.w && m.h) { info = { w: m.w, h: m.h }; ld.send('phone:aspect', info); }
+      if (m.w && m.h) { info = { w: m.w, h: m.h }; ld.send('phone:aspect', info); webLayout(); }
       if (m.bat != null) bat = m.bat;
       if (m.name) phoneName = m.name;
       setStatus('connected', 'Connected');
@@ -551,7 +639,15 @@ $('bCall').onclick = () => { if ($('sheetCall').classList.contains('hidden')) { 
 $('bMsg').onclick = () => $('sheetMsg').classList.contains('hidden') ? openSheet('sheetMsg') : closeSheets();
 $('bFile').onclick = () => $('filePick').click();
 $('bPin').onclick = () => { $('bPin').classList.toggle('on'); ld.send('phone:ontop', $('bPin').classList.contains('on')); };
-$('bHide').onclick = () => ld.send('phone:hide');
+$('bHide').onclick = () => {
+  if (ELECTRON) return ld.send('phone:hide');
+  // In a browser the ✕ signs out: forget this browser (if remembered) and disconnect.
+  if (S.phone) send({ t: 'unpair' });
+  setTimeout(async () => { cleanup(); connecting = false; sessionCreds = null; S.phone = null; await ld.invoke('pair:forget'); $('pairPin').value = ''; showLayer('pair'); setStatus('unpaired', 'Signed out'); }, 150);
+};
+function renderQ() { $('bQ').textContent = dataSaver ? 'SAVER' : 'HD'; $('bQ').classList.toggle('on', dataSaver); }
+$('bQ').onclick = () => { dataSaver = !dataSaver; store.set('dataSaver', dataSaver); renderQ(); send({ t: 'quality', save: dataSaver }); toast(dataSaver ? 'Data saver on — smoother on slow internet' : 'Full quality'); };
+renderQ();
 document.querySelectorAll('#nav [data-key]').forEach(b => b.onclick = () => send({ t: 'key', k: b.dataset.key }));
 
 /* ---------- pairing ---------- */
@@ -561,7 +657,9 @@ $('pairGo').onclick = () => {
   const id = $('pairId').value.replace(/\D/g, ''), pin = $('pairPin').value;
   if (id.length !== 9) return ($('pairErr').textContent = 'The Phone ID has 9 digits.');
   if (!pin) return ($('pairErr').textContent = 'Type the PIN shown on the phone.');
-  $('pairErr').textContent = ''; $('pairGo').disabled = true; $('pairGo').textContent = 'Pairing…';
+  $('pairErr').textContent = ''; $('pairGo').disabled = true; $('pairGo').textContent = ELECTRON ? 'Pairing…' : 'Connecting…';
+  if (!ELECTRON) { try { if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission(); } catch (e) {} }
+  sessionCreds = null;
   connect('pin', id, pin);
 };
 
@@ -689,8 +787,8 @@ ld.on('file:done', d => { if (d.ok) toast('Saved to Downloads/LinkDesk'); if (fc
 ld.on('phone:visible', vis => {
   visible = !!vis;
   if (live) { send({ t: 'mirror', on: visible }); refreshScreen(); }
-  else if (visible && S.phone) { retryDelay = 3000; tryLink(); if (!connecting) showLayer('state', 'Connecting…', '', { spin: true }); }
-  if (!S.phone) showLayer('pair');
+  else if (visible && (S.phone || sessionCreds)) { retryDelay = 3000; tryLink(); if (!connecting) showLayer('state', 'Connecting…', '', { spin: true }); }
+  if (!S.phone && !sessionCreds) showLayer('pair');
 });
 ld.on('phone:notif-reply', d => send({ t: 'notif-reply', key: d.key, text: d.text }));
 ld.on('phone:notif-open', d => send({ t: 'notif-open', key: d.key }));
@@ -702,6 +800,32 @@ ld.on('phone:cmd', async c => {
   else if (c === 'settings') { const n = await ld.invoke('pair:get'); S.clipSync = n.clipSync; S.notifs = n.notifs; S.macName = n.macName; }
 });
 window.addEventListener('online', () => { retryDelay = 3000; if (!live) tryLink(); });
+
+/* ---------- web layout: a phone-shaped window centred in the page (full screen on phones) ---------- */
+function webLayout() {
+  if (ELECTRON) return;
+  const small = innerWidth < 560;
+  document.body.classList.toggle('small', small);
+  const sh = $('shell');
+  if (small) { sh.style.cssText = ''; layout(); return; }
+  const aspect = info.w && info.h ? info.w / info.h : 0.45;
+  const H = Math.max(420, innerHeight - 56), stageH = H - 72, W = Math.round(stageH * aspect + 20);
+  sh.style.cssText = `width:${W}px;height:${H}px;left:${Math.round((innerWidth - W) / 2)}px;top:16px;position:absolute`;
+  layout();
+}
+if (!ELECTRON) {
+  document.body.classList.add('web');
+  $('webFoot').classList.remove('hidden');
+  $('rememberRow').classList.remove('hidden');
+  $('bPin').classList.add('hidden');
+  $('bHide').title = 'Sign out';
+  document.querySelector('#pairLayer .big').textContent = 'Open your phone';
+  document.querySelector('#pairLayer .steps').innerHTML = '<li>Make sure <b>LinkDesk</b> is on, on your phone.</li><li>Type its <b>Phone ID</b> and <b>PIN</b>.</li>';
+  document.querySelector('#pairLayer .sub').textContent = 'Works from any browser, anywhere. Untick “Remember” on someone else’s computer.';
+  $('pairGo').textContent = 'Open my phone';
+  window.addEventListener('resize', webLayout);
+  webLayout();
+}
 
 /* ---------- start ---------- */
 (async () => {

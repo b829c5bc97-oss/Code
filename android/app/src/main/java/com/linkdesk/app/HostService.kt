@@ -133,6 +133,7 @@ class HostService : Service(), Signaling.Listener {
         var videoSender: RtpSender? = null
         var mirrorOn = false
         var subNotif = false
+        var dataSaver = false
         var remoteSet = false
         val pendingIce = ArrayList<IceCandidate>()
         var connected = false
@@ -539,7 +540,11 @@ class HostService : Service(), Signaling.Listener {
         try {
             s.videoSender?.let { sender ->
                 val p = sender.parameters
-                p.encodings.forEach { it.maxBitrateBps = 3_000_000; it.maxFramerate = 30 }
+                p.encodings.forEach {
+                    it.maxBitrateBps = if (s.dataSaver) 700_000 else 3_000_000
+                    it.maxFramerate = if (s.dataSaver) 15 else 30
+                    it.scaleResolutionDownBy = if (s.dataSaver) 1.6 else 1.0
+                }
                 sender.setParameters(p)
             }
         } catch (t: Throwable) { Log.w(TAG, "bitrate", t) }
@@ -671,6 +676,10 @@ class HostService : Service(), Signaling.Listener {
                     detachTrack(s)
                     sendMirror(s, "off")
                 }
+            }
+            "quality" -> {
+                s.dataSaver = m.optBoolean("save")
+                limitBitrate(s)
             }
             "pair-req" -> {
                 val did = m.optString("did").take(64)

@@ -20,7 +20,7 @@ jobs:
         run: |
           cd tools/diag
           npm install --no-audit --no-fund ws@8 jsdom@25 peer@1 >/dev/null 2>&1
-          { echo "===== RAW ====="; timeout 60 node diag.js; echo; echo "===== FULL APP FLOW vs 0.peerjs.com ====="; REAL=1 timeout 90 node e2e.js; echo; echo "===== PHONE WINDOW (fake phone, local server) ====="; timeout 90 node e2e-phone.js; } > ../../diag.log 2>&1 || true
+          { echo "===== RAW ====="; timeout 60 node diag.js; echo; echo "===== FULL APP FLOW vs 0.peerjs.com ====="; REAL=1 timeout 90 node e2e.js; echo; echo "===== PHONE WINDOW (fake phone, local server) ====="; timeout 90 node e2e-phone.js; echo; echo "===== WEB VERSION (fake phone, local server) ====="; timeout 90 node e2e-web.js; } > ../../diag.log 2>&1 || true
           cat ../../diag.log
       - name: Share result
         if: always()
