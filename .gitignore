@@ -1,0 +1,15 @@
+.tools/
+out/
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+mac/node_modules/
+mac/dist/
+mac/build/
+mac/helper/linkdesk-input
+*.zip
+.DS_Store
+*.keystore
+*.p12
+*.jks

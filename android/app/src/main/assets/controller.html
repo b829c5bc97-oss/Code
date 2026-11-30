@@ -1,0 +1,708 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#0b0d12">
+<title>LinkDesk</title>
+<style>
+  :root{
+    --bg:#0b0d12; --card:#151923; --line:#242a38; --text:#eef1f7; --muted:#8b93a7;
+    --accent:#4f8cff; --accent2:#7c5cff; --ok:#2fd18b; --warn:#ffb547; --bad:#ff5d6c;
+  }
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html,body{margin:0;height:100%;background:var(--bg);color:var(--text);
+    font:15px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;overflow:hidden}
+  button{font:inherit;color:inherit;cursor:pointer}
+  .hidden{display:none!important}
+
+  /* ---------- connect screen ---------- */
+  #connect{height:100%;overflow-y:auto;padding:max(28px,env(safe-area-inset-top)) 20px 40px}
+  .wrap{max-width:440px;margin:0 auto}
+  .logo{display:flex;align-items:center;gap:12px;margin:8px 0 6px}
+  .mark{width:42px;height:42px;border-radius:12px;background:linear-gradient(135deg,var(--accent),var(--accent2));
+    display:grid;place-items:center;box-shadow:0 8px 24px rgba(79,140,255,.35)}
+  .mark svg{width:24px;height:24px}
+  h1{font-size:24px;margin:0;letter-spacing:-.3px}
+  .sub{color:var(--muted);margin:0 0 22px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:18px;margin-bottom:16px}
+  label{display:block;font-size:12px;letter-spacing:.6px;text-transform:uppercase;color:var(--muted);margin:2px 0 6px}
+  input[type=text],input[type=password],input[type=tel],textarea.field{width:100%;background:#0e1118;border:1px solid var(--line);
+    color:var(--text);border-radius:12px;padding:13px 14px;font-size:18px;outline:none;transition:border .15s}
+  input:focus,textarea.field:focus{border-color:var(--accent)}
+  #idIn{font-size:24px;letter-spacing:3px;font-variant-numeric:tabular-nums}
+  .row{display:flex;gap:10px;align-items:center}
+  .gap{height:12px}
+  .check{display:flex;align-items:center;gap:8px;color:var(--muted);font-size:14px;margin-top:12px;user-select:none}
+  .btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;border:0;border-radius:12px;padding:13px 18px;
+    background:#222838;font-weight:600}
+  .btn.primary{width:100%;margin-top:16px;background:linear-gradient(135deg,var(--accent),var(--accent2));font-size:16px;padding:15px}
+  .btn.primary:disabled{opacity:.6}
+  .err{color:var(--bad);font-size:14px;margin-top:10px;min-height:20px}
+  .recent{display:flex;align-items:center;gap:12px;padding:12px;border-radius:12px;background:#0e1118;border:1px solid var(--line);margin-top:8px;cursor:pointer}
+  .recent .ic{width:36px;height:36px;border-radius:10px;background:#1c2232;display:grid;place-items:center;font-size:18px}
+  .recent .nm{font-weight:600}
+  .recent .meta{color:var(--muted);font-size:13px}
+  .recent .x{margin-left:auto;background:none;border:0;color:var(--muted);font-size:18px;padding:4px 8px}
+  .link{background:none;border:0;color:var(--accent);padding:0;font-weight:600}
+  .tiny{color:var(--muted);font-size:13px}
+  details summary{cursor:pointer;color:var(--muted);font-size:14px}
+  details input{font-size:15px!important;margin-bottom:8px}
+
+  /* ---------- session ---------- */
+  #session{position:fixed;inset:0;display:flex;flex-direction:column;background:#000}
+  #bar{display:flex;align-items:center;gap:6px;padding:8px max(10px,env(safe-area-inset-right)) 8px max(10px,env(safe-area-inset-left));
+    padding-top:max(8px,env(safe-area-inset-top));background:#10131b;border-bottom:1px solid var(--line);overflow-x:auto;scrollbar-width:none;flex:0 0 auto}
+  #bar::-webkit-scrollbar{display:none}
+  .who{display:flex;flex-direction:column;min-width:0;margin-right:6px;flex:0 0 auto}
+  .who b{font-size:14px;white-space:nowrap}
+  #stat{font-size:11px;color:var(--muted);white-space:nowrap}
+  .dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--warn);margin-right:5px;vertical-align:1px}
+  .tb{flex:0 0 auto;min-width:40px;height:38px;border-radius:10px;border:1px solid var(--line);background:#181d29;
+    display:inline-flex;align-items:center;justify-content:center;gap:6px;padding:0 10px;font-size:13px;white-space:nowrap}
+  .tb:active{background:#232a3b}
+  .tb.on{border-color:var(--accent);background:#1a2540}
+  .tb svg{width:18px;height:18px}
+  .sep{flex:0 0 1px;height:24px;background:var(--line);margin:0 2px}
+  .spacer{flex:1 1 auto}
+  #stage{position:relative;flex:1 1 auto;overflow:hidden;touch-action:none;background:#000;user-select:none;-webkit-user-select:none}
+  #frame{position:absolute;overflow:hidden;background:#05060a;box-shadow:0 0 0 1px #1b2030}
+  #v{position:absolute;pointer-events:none;background:#000}
+  #overlay{position:absolute;inset:0;display:grid;place-items:center;pointer-events:none;color:var(--muted);text-align:center;padding:20px}
+  .spin{width:34px;height:34px;border-radius:50%;border:3px solid #2a3142;border-top-color:var(--accent);animation:sp 0.9s linear infinite;margin:0 auto 12px}
+  @keyframes sp{to{transform:rotate(360deg)}}
+  #kbd{position:fixed;left:-1000px;top:0;width:10px;height:10px;opacity:0}
+  #toast{position:fixed;left:50%;bottom:max(22px,env(safe-area-inset-bottom));transform:translateX(-50%);background:#1d2332;
+    border:1px solid var(--line);padding:10px 16px;border-radius:12px;font-size:14px;z-index:50;opacity:0;transition:opacity .2s;pointer-events:none;max-width:90vw;text-align:center}
+  #toast.show{opacity:1}
+  #dropHint{position:absolute;inset:12px;border:2px dashed var(--accent);border-radius:16px;display:grid;place-items:center;
+    background:rgba(79,140,255,.08);font-size:18px;font-weight:600;pointer-events:none}
+  .sheet{position:fixed;inset:0;background:rgba(0,0,0,.55);display:grid;place-items:end center;z-index:40}
+  .sheet .panel{width:min(520px,100%);background:var(--card);border:1px solid var(--line);border-radius:18px 18px 0 0;padding:18px;padding-bottom:max(18px,env(safe-area-inset-bottom))}
+  .sheet h3{margin:0 0 10px}
+  .sheet textarea.field{font-size:15px;min-height:110px;resize:vertical}
+  .sheet .row{margin-top:12px;justify-content:flex-end}
+</style>
+</head>
+<body>
+
+<!-- ===================== CONNECT ===================== -->
+<div id="connect">
+  <div class="wrap">
+    <div class="logo">
+      <div class="mark"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="13" height="10" rx="2"/><rect x="15" y="9" width="7" height="11" rx="1.6"/><path d="M6 18h6"/></svg></div>
+      <h1>LinkDesk</h1>
+    </div>
+    <p class="sub">Use your phone or Mac from anywhere.</p>
+
+    <div class="card">
+      <label for="idIn">Device ID</label>
+      <input id="idIn" type="tel" inputmode="numeric" autocomplete="off" placeholder="123 456 789" maxlength="11">
+      <div class="gap"></div>
+      <label for="pinIn">PIN / password</label>
+      <input id="pinIn" type="password" autocomplete="off" placeholder="Shown on the other device">
+      <div class="check"><input type="checkbox" id="remember"> <span>Remember this device and PIN here</span></div>
+      <button class="btn primary" id="goBtn">Connect</button>
+      <div class="err" id="err"></div>
+    </div>
+
+    <div id="recentBox" class="hidden">
+      <label>Your devices</label>
+      <div id="recentList"></div>
+      <div class="gap"></div>
+    </div>
+
+    <div class="card">
+      <details>
+        <summary>Connection booster (for mobile data)</summary>
+        <p class="tiny">A free relay is already built in. Only add your own if connections are slow or fail.</p>
+        <input type="text" id="turnUrl" placeholder="turn:server:3478  (or turns:…)">
+        <input type="text" id="turnUser" placeholder="Username">
+        <input type="password" id="turnPass" placeholder="Password">
+        <button class="btn" id="turnSave">Save</button>
+      </details>
+    </div>
+    <p class="tiny">Tip: the Device ID and PIN are shown in the LinkDesk app on the phone or Mac you want to use.</p>
+  </div>
+</div>
+
+<!-- ===================== SESSION ===================== -->
+<div id="session" class="hidden">
+  <div id="bar">
+    <button class="tb" id="bExit" title="Disconnect"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+    <div class="who"><b id="whoName">Device</b><span id="stat"><span class="dot"></span>Connecting…</span></div>
+    <div class="sep"></div>
+    <!-- android buttons -->
+    <span id="andBtns" class="hidden" style="display:contents">
+      <button class="tb" data-key="back" title="Back"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M16 5v14L5 12z"/></svg></button>
+      <button class="tb" data-key="home" title="Home"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><circle cx="12" cy="12" r="7"/></svg></button>
+      <button class="tb" data-key="recents" title="Recent apps"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><rect x="6" y="6" width="12" height="12" rx="2"/></svg></button>
+      <button class="tb" data-key="notifs" title="Notifications">🔔</button>
+      <button class="tb" data-key="quick" title="Quick settings">⚙️</button>
+      <button class="tb" data-key="lock" title="Lock screen">🔒</button>
+      <button class="tb" data-key="shot" title="Take screenshot on the phone">📸</button>
+    </span>
+    <!-- mac buttons -->
+    <span id="macBtns" class="hidden" style="display:contents">
+      <button class="tb" data-combo="MetaLeft,Space" title="Spotlight search">⌘ Space</button>
+      <button class="tb" data-combo="MetaLeft,Tab" title="Switch app">⌘ Tab</button>
+      <button class="tb" data-combo="ControlLeft,ArrowUp" title="Mission Control">▦</button>
+      <button class="tb" data-combo="MetaLeft,KeyC" title="Copy">⌘C</button>
+      <button class="tb" data-combo="MetaLeft,KeyV" title="Paste">⌘V</button>
+      <button class="tb" data-combo="ControlLeft,MetaLeft,KeyQ" title="Lock Mac">🔒</button>
+    </span>
+    <div class="sep"></div>
+    <button class="tb" id="bKbd" title="Keyboard">⌨️</button>
+    <button class="tb" id="bText" title="Send text / paste">📋</button>
+    <button class="tb" id="bFile" title="Send files">📁</button>
+    <button class="tb" id="bZoom" title="Zoom">1×</button>
+    <button class="tb" id="bPan" title="Move the zoomed view with your finger">✋</button>
+    <button class="tb" id="bFull" title="Full screen">⛶</button>
+  </div>
+  <div id="stage">
+    <div id="frame"><video id="v" autoplay playsinline muted></video></div>
+    <div id="overlay"><div><div class="spin"></div><div id="ovText">Connecting…</div></div></div>
+    <div id="dropHint" class="hidden">Drop files to send them</div>
+  </div>
+  <textarea id="kbd" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false"></textarea>
+  <input type="file" id="filePick" multiple class="hidden">
+</div>
+
+<div id="textSheet" class="sheet hidden">
+  <div class="panel">
+    <h3>Send text</h3>
+    <p class="tiny" id="textHelp">Paste or type text. It will be typed into whatever box is selected on the other device.</p>
+    <textarea class="field" id="textIn" placeholder="Paste here…"></textarea>
+    <div class="row">
+      <button class="btn" id="textCancel">Cancel</button>
+      <button class="btn" id="textClip" title="Only copy it to the other device's clipboard">Copy only</button>
+      <button class="btn" style="background:var(--accent)" id="textSend">Type it</button>
+    </div>
+  </div>
+</div>
+
+<div id="toast"></div>
+
+<script>
+/* ======================================================================
+   LinkDesk controller — connects to a LinkDesk host (Android phone or Mac)
+   through a PeerJS signalling server, then talks WebRTC directly.
+   Protocol summary (see README):
+     controller -> host : signalling type OFFER, payload.k = hello | auth | sdp | ice | bye
+     host -> controller : signalling type ANSWER, payload.k = challenge | denied | sdp | ice | bye
+     data channel "ctl" : JSON control messages, "file": file transfer
+   ====================================================================== */
+const CFG = { host: '0.peerjs.com', port: 443, path: '/', key: 'peerjs', prefix: 'linkdesk-' };
+const DEFAULT_ICE = [{ urls: 'stun:stun.l.google.com:19302' }, { urls: 'stun:stun.cloudflare.com:3478' },
+  { urls: ['turn:eu-0.turn.peerjs.com:3478', 'turn:us-0.turn.peerjs.com:3478'], username: 'peerjs', credential: 'peerjsp' }]; // free PeerJS relay
+
+/* ---------- small helpers ---------- */
+const $ = id => document.getElementById(id);
+const store = {
+  get(k, d) { try { const v = localStorage.getItem('linkdesk.' + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
+  set(k, v) { try { localStorage.setItem('linkdesk.' + k, JSON.stringify(v)); } catch (e) {} }
+};
+const clamp = (v, a = 0, b = 1) => Math.min(b, Math.max(a, v));
+const rand = n => Array.from(crypto.getRandomValues(new Uint8Array(n)), b => (b % 36).toString(36)).join('');
+const fmtId = s => s.replace(/\D/g, '').slice(0, 9).replace(/(\d{3})(?=\d)/g, '$1 ');
+let toastT;
+function toast(msg, ms = 2600) { const t = $('toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('show'), ms); }
+
+function sha256(str) {
+  const K = [0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2];
+  const bytes = new TextEncoder().encode(str), l = bytes.length, bl = ((l + 9 + 63) >> 6) << 6;
+  const m = new Uint8Array(bl); m.set(bytes); m[l] = 0x80;
+  const dv = new DataView(m.buffer), bits = l * 8;
+  dv.setUint32(bl - 4, bits >>> 0); dv.setUint32(bl - 8, Math.floor(bits / 0x100000000));
+  let h = [0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19];
+  const w = new Uint32Array(64);
+  for (let i = 0; i < bl; i += 64) {
+    for (let t = 0; t < 16; t++) w[t] = dv.getUint32(i + t * 4);
+    for (let t = 16; t < 64; t++) {
+      const a = w[t - 15], b = w[t - 2];
+      const s0 = ((a >>> 7) | (a << 25)) ^ ((a >>> 18) | (a << 14)) ^ (a >>> 3);
+      const s1 = ((b >>> 17) | (b << 15)) ^ ((b >>> 19) | (b << 13)) ^ (b >>> 10);
+      w[t] = (w[t - 16] + s0 + w[t - 7] + s1) | 0;
+    }
+    let [A, B, C, D, E, F, G, H] = h;
+    for (let t = 0; t < 64; t++) {
+      const S1 = ((E >>> 6) | (E << 26)) ^ ((E >>> 11) | (E << 21)) ^ ((E >>> 25) | (E << 7));
+      const t1 = (H + S1 + ((E & F) ^ (~E & G)) + K[t] + w[t]) | 0;
+      const S0 = ((A >>> 2) | (A << 30)) ^ ((A >>> 13) | (A << 19)) ^ ((A >>> 22) | (A << 10));
+      const t2 = (S0 + ((A & B) ^ (A & C) ^ (B & C))) | 0;
+      H = G; G = F; F = E; E = (D + t1) | 0; D = C; C = B; B = A; A = (t1 + t2) | 0;
+    }
+    h = [(h[0]+A)|0,(h[1]+B)|0,(h[2]+C)|0,(h[3]+D)|0,(h[4]+E)|0,(h[5]+F)|0,(h[6]+G)|0,(h[7]+H)|0];
+  }
+  return h.map(x => (x >>> 0).toString(16).padStart(8, '0')).join('');
+}
+
+/* ---------- signalling (PeerJS server protocol, used as a plain relay) ---------- */
+class Sig {
+  constructor(id, onMsg, onClose) { this.id = id; this.onMsg = onMsg; this.onClose = onClose; this.q = []; this.open = false; }
+  connect() {
+    return new Promise((resolve, reject) => {
+      const token = rand(10);
+      const url = `wss://${CFG.host}:${CFG.port}${CFG.path}peerjs?key=${CFG.key}&id=${encodeURIComponent(this.id)}&token=${token}&version=1.5.4`;
+      let settled = false;
+      const ws = this.ws = new WebSocket(url);
+      const fail = why => { if (!settled) { settled = true; reject(new Error(why)); } };
+      const timer = setTimeout(() => { fail('timeout'); try { ws.close(); } catch (e) {} }, 12000);
+      ws.onmessage = e => {
+        let m; try { m = JSON.parse(e.data); } catch (_) { return; }
+        if (m.type === 'OPEN') { this.open = true; settled = true; clearTimeout(timer); this.q.splice(0).forEach(x => ws.send(x)); resolve(); }
+        else if (m.type === 'ID-TAKEN' || m.type === 'INVALID-KEY' || m.type === 'ERROR') { clearTimeout(timer); fail(m.type); }
+        else this.onMsg(m);
+      };
+      ws.onerror = () => fail('network');
+      ws.onclose = () => { clearTimeout(timer); clearInterval(this.hb); this.open = false; fail('closed'); if (this.onClose) this.onClose(); };
+      this.hb = setInterval(() => this.raw({ type: 'HEARTBEAT' }), 5000);
+    });
+  }
+  raw(obj) { const s = JSON.stringify(obj); if (this.open && this.ws.readyState === 1) this.ws.send(s); else this.q.push(s); }
+  send(type, dst, payload) { this.raw({ type, dst, payload }); }
+  close() { this.onClose = null; clearInterval(this.hb); try { this.ws.close(); } catch (e) {} }
+}
+
+/* ---------- state ---------- */
+let sig = null, pc = null, ctl = null, fch = null, hostPeer = '', pin = '', hostOs = '', hostName = '';
+let pendingIce = [], remoteSet = false, info = { w: 0, h: 0 }, statsT = 0, sessionLive = false, connectTimer = 0;
+let zoom = 1, panX = 0, panY = 0, panMode = false, lastConnect = null;
+
+/* ---------- connect screen ---------- */
+function loadRecent() {
+  const list = store.get('recent', []);
+  $('recentBox').classList.toggle('hidden', !list.length);
+  const box = $('recentList'); box.innerHTML = '';
+  list.forEach(d => {
+    const el = document.createElement('div'); el.className = 'recent';
+    el.innerHTML = `<div class="ic">${d.os === 'mac' ? '💻' : '📱'}</div><div><div class="nm"></div><div class="meta"></div></div><button class="x" title="Forget">×</button>`;
+    el.querySelector('.nm').textContent = d.name || 'Device';
+    el.querySelector('.meta').textContent = fmtId(d.id) + (d.pin ? ' · PIN saved' : '');
+    el.onclick = e => {
+      if (e.target.classList.contains('x')) { e.stopPropagation(); store.set('recent', store.get('recent', []).filter(x => x.id !== d.id)); loadRecent(); return; }
+      $('idIn').value = fmtId(d.id); $('pinIn').value = d.pin || '';
+      if (d.pin) start(); else $('pinIn').focus();
+    };
+    box.appendChild(el);
+  });
+}
+function saveRecent() {
+  const id = hostPeer.slice(CFG.prefix.length);
+  const list = store.get('recent', []).filter(x => x.id !== id);
+  list.unshift({ id, name: hostName, os: hostOs, pin: $('remember').checked ? pin : '' });
+  store.set('recent', list.slice(0, 8));
+}
+$('idIn').addEventListener('input', e => { e.target.value = fmtId(e.target.value); });
+$('pinIn').addEventListener('keydown', e => { if (e.key === 'Enter') start(); });
+$('goBtn').onclick = () => start();
+{
+  const t = store.get('turn', {}); $('turnUrl').value = t.urls || ''; $('turnUser').value = t.username || ''; $('turnPass').value = t.credential || '';
+  $('turnSave').onclick = () => { store.set('turn', { urls: $('turnUrl').value.trim(), username: $('turnUser').value.trim(), credential: $('turnPass').value }); toast('Saved'); };
+  const q = new URLSearchParams(location.search); if (q.get('id')) $('idIn').value = fmtId(q.get('id'));
+  $('remember').checked = store.get('rememberDefault', true);
+  $('remember').onchange = e => store.set('rememberDefault', e.target.checked);
+  loadRecent();
+}
+
+function setErr(t) { $('err').textContent = t || ''; }
+function showOverlay(text, spin = true) { $('overlay').classList.remove('hidden'); $('ovText').textContent = text; $('overlay').querySelector('.spin').style.display = spin ? '' : 'none'; }
+function hideOverlay() { $('overlay').classList.add('hidden'); }
+
+async function start() {
+  const id = $('idIn').value.replace(/\D/g, '');
+  pin = $('pinIn').value;
+  if (id.length !== 9) return setErr('The Device ID has 9 digits.');
+  if (!pin) return setErr('Enter the PIN shown on the other device.');
+  cleanup(); clearTimeout(connectTimer);
+  setErr(''); $('goBtn').disabled = true; $('goBtn').textContent = 'Connecting…';
+  lastConnect = { id, pin };
+  hostPeer = CFG.prefix + id;
+  try {
+    sig = new Sig(CFG.prefix + 'c-' + rand(12), onSig, () => { if (!sessionLive) failConnect('Lost connection to the LinkDesk server.'); });
+    await sig.connect();
+  } catch (e) { return failConnect('Could not reach the LinkDesk server. Check your internet.'); }
+  sig.send('OFFER', hostPeer, { k: 'hello', v: 1, name: navigator.platform || 'Controller' });
+  connectTimer = setTimeout(() => failConnect('The device did not answer. Is LinkDesk open and sharing on it?'), 15000);
+}
+
+function failConnect(msg) {
+  clearTimeout(connectTimer);
+  cleanup();
+  $('session').classList.add('hidden'); $('connect').classList.remove('hidden');
+  $('goBtn').disabled = false; $('goBtn').textContent = 'Connect';
+  setErr(msg);
+}
+
+function cleanup() {
+  sessionLive = false; clearInterval(statsT);
+  try { if (ctl) ctl.close(); } catch (e) {} try { if (fch) fch.close(); } catch (e) {}
+  try { if (pc) pc.close(); } catch (e) {}
+  if (sig) sig.close();
+  pc = ctl = fch = sig = null; pendingIce = []; remoteSet = false;
+  $('v').srcObject = null;
+}
+
+function disconnect() {
+  try { if (sig && hostPeer) sig.send('OFFER', hostPeer, { k: 'bye' }); } catch (e) {}
+  setTimeout(() => { cleanup(); $('session').classList.add('hidden'); $('connect').classList.remove('hidden');
+    $('goBtn').disabled = false; $('goBtn').textContent = 'Connect'; loadRecent(); }, 120);
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+}
+window.ldHandleBack = () => { if (!$('textSheet').classList.contains('hidden')) { $('textSheet').classList.add('hidden'); return true; }
+  if (!$('session').classList.contains('hidden')) { disconnect(); return true; } return false; };
+
+/* ---------- signalling messages from the host ---------- */
+async function onSig(m) {
+  if (m.src !== hostPeer) return;
+  if (m.type === 'EXPIRE') return failConnect('That device is offline right now. Open LinkDesk on it and turn on sharing.');
+  if (m.type === 'LEAVE') { if (sessionLive) endedByHost('The device stopped sharing.'); return; }
+  const p = m.payload || {};
+  switch (p.k) {
+    case 'challenge':
+      hostOs = p.os || ''; hostName = p.name || (hostOs === 'mac' ? 'Mac' : 'Phone');
+      sig.send('OFFER', hostPeer, { k: 'auth', proof: sha256(p.nonce + ':' + pin), name: navigator.platform || 'Controller' });
+      break;
+    case 'denied':
+      failConnect(p.why === 'locked' ? 'Too many wrong PINs. Wait 10 minutes and try again.'
+        : p.why === 'screen' ? 'The device could not share its screen. Check its screen-recording permission.'
+        : p.why === 'expired' ? 'That took too long. Please try again.' : 'Wrong PIN.');
+      break;
+    case 'sdp': await onOffer(p); break;
+    case 'ice':
+      if (!p.c || !p.c.candidate) break;
+      if (pc && remoteSet) pc.addIceCandidate(p.c).catch(() => {}); else pendingIce.push(p.c);
+      break;
+    case 'bye': endedByHost('The other device ended the session.'); break;
+  }
+}
+
+function endedByHost(msg) { cleanup(); $('session').classList.add('hidden'); $('connect').classList.remove('hidden');
+  $('goBtn').disabled = false; $('goBtn').textContent = 'Connect'; setErr(msg); loadRecent(); }
+
+async function onOffer(p) {
+  clearTimeout(connectTimer);
+  hostOs = p.os || hostOs; hostName = p.name || hostName; info = { w: p.w || 0, h: p.h || 0 };
+  const ice = [...DEFAULT_ICE];
+  (p.ice || []).forEach(s => s && s.urls && ice.push(s));
+  const t = store.get('turn', {}); if (t.urls) ice.push(t);
+  pc = new RTCPeerConnection({ iceServers: ice });
+  pc.ontrack = e => { $('v').srcObject = e.streams[0] || new MediaStream([e.track]); };
+  pc.ondatachannel = e => {
+    if (e.channel.label === 'ctl') { ctl = e.channel; ctl.onmessage = onCtl; ctl.onopen = () => {}; }
+    else if (e.channel.label === 'file') { fch = e.channel; fch.binaryType = 'arraybuffer'; fch.bufferedAmountLowThreshold = 256 * 1024; fch.onmessage = onFileMsg; }
+  };
+  pc.onicecandidate = e => { if (e.candidate && sig) sig.send('OFFER', hostPeer, { k: 'ice', c: e.candidate.toJSON() }); };
+  pc.onconnectionstatechange = () => {
+    const s = pc && pc.connectionState;
+    if (s === 'connected') { hideOverlay(); setDot('ok'); }
+    else if (s === 'disconnected') { showOverlay('Connection unstable… trying to recover'); setDot('warn'); }
+    else if (s === 'failed') { showOverlay('Connection failed. Tap ✕ and reconnect. On mobile data you may need the connection booster.', false); setDot('bad'); }
+  };
+  enterSession();
+  await pc.setRemoteDescription(p.sdp);
+  remoteSet = true; pendingIce.splice(0).forEach(c => pc.addIceCandidate(c).catch(() => {}));
+  const ans = await pc.createAnswer();
+  await pc.setLocalDescription(ans);
+  sig.send('OFFER', hostPeer, { k: 'sdp', sdp: { type: 'answer', sdp: pc.localDescription.sdp } });
+}
+
+function enterSession() {
+  sessionLive = true;
+  $('connect').classList.add('hidden'); $('session').classList.remove('hidden');
+  $('goBtn').disabled = false; $('goBtn').textContent = 'Connect';
+  $('whoName').textContent = hostName || 'Device';
+  $('andBtns').classList.toggle('hidden', hostOs !== 'android');
+  $('macBtns').classList.toggle('hidden', hostOs !== 'mac');
+  $('textHelp').textContent = hostOs === 'mac'
+    ? 'Paste or type text. "Type it" pastes it where the cursor is on the Mac. "Copy only" puts it on the Mac clipboard.'
+    : 'Paste or type text. "Type it" puts it in the selected text box on the phone. "Copy only" puts it on the phone clipboard.';
+  zoom = 1; panX = panY = 0; panMode = false; $('bZoom').textContent = '1×'; $('bPan').classList.remove('on');
+  showOverlay('Connecting to ' + (hostName || 'device') + '…');
+  saveRecent();
+  layout();
+  statsT = setInterval(updateStats, 2000);
+}
+
+function setDot(kind) { const d = $('stat').querySelector('.dot'); if (d) d.style.background = kind === 'ok' ? 'var(--ok)' : kind === 'bad' ? 'var(--bad)' : 'var(--warn)'; }
+
+async function updateStats() {
+  if (!pc) return;
+  try {
+    const r = await pc.getStats(); let pair, fps = 0, lc = {}, rc = {};
+    r.forEach(s => { if (s.type === 'transport' && s.selectedCandidatePairId) pair = r.get(s.selectedCandidatePairId); });
+    if (!pair) r.forEach(s => { if (s.type === 'candidate-pair' && s.nominated && s.state === 'succeeded') pair = s; });
+    r.forEach(s => { if (s.type === 'inbound-rtp' && s.kind === 'video') fps = s.framesPerSecond || 0; });
+    if (pair) { lc = r.get(pair.localCandidateId) || {}; rc = r.get(pair.remoteCandidateId) || {}; }
+    const relay = lc.candidateType === 'relay' || rc.candidateType === 'relay';
+    const rtt = pair && pair.currentRoundTripTime != null ? Math.round(pair.currentRoundTripTime * 1000) + ' ms' : '';
+    const txt = [pair ? (relay ? 'Relay' : 'Direct') : 'Connecting…', rtt, fps ? Math.round(fps) + ' fps' : ''].filter(Boolean).join(' · ');
+    $('stat').innerHTML = '<span class="dot"></span>' + txt;
+    setDot(pc.connectionState === 'connected' ? 'ok' : pc.connectionState === 'failed' ? 'bad' : 'warn');
+  } catch (e) {}
+}
+
+/* ---------- control channel ---------- */
+function send(obj) { if (ctl && ctl.readyState === 'open') ctl.send(JSON.stringify(obj)); }
+function onCtl(e) {
+  let m; try { m = JSON.parse(e.data); } catch (_) { return; }
+  if (m.t === 'info') { info = { w: m.w || info.w, h: m.h || info.h }; if (m.name) { hostName = m.name; $('whoName').textContent = hostName + (m.bat != null ? ' · ' + m.bat + '%' : ''); } layout(); }
+  else if (m.t === 'warn') toast(m.s, 4500);
+}
+
+/* ---------- layout: fit the real screen area into the stage, crop letterbox ---------- */
+const v = $('v'), frame = $('frame'), stage = $('stage');
+function layout() {
+  const sw = stage.clientWidth, sh = stage.clientHeight, vw = v.videoWidth, vh = v.videoHeight;
+  if (!sw || !sh) return;
+  let crop = { x: 0, y: 0, w: 1, h: 1 }, aspect = vw && vh ? vw / vh : 16 / 9;
+  if (vw && vh && info.w && info.h) {
+    const s = Math.min(vw / info.w, vh / info.h), cw = info.w * s, ch = info.h * s;
+    crop = { x: (vw - cw) / 2 / vw, y: (vh - ch) / 2 / vh, w: cw / vw, h: ch / vh };
+    aspect = info.w / info.h;
+  } else if (info.w && info.h) aspect = info.w / info.h;
+  let fw = sw, fh = sw / aspect; if (fh > sh) { fh = sh; fw = sh * aspect; }
+  fw *= zoom; fh *= zoom;
+  const maxX = Math.max(0, (fw - sw) / 2), maxY = Math.max(0, (fh - sh) / 2);
+  panX = clamp(panX, -maxX, maxX); panY = clamp(panY, -maxY, maxY);
+  Object.assign(frame.style, { width: fw + 'px', height: fh + 'px', left: ((sw - fw) / 2 + panX) + 'px', top: ((sh - fh) / 2 + panY) + 'px' });
+  const W = fw / crop.w, H = fh / crop.h;
+  Object.assign(v.style, { width: W + 'px', height: H + 'px', left: (-crop.x * W) + 'px', top: (-crop.y * H) + 'px' });
+}
+window.addEventListener('resize', layout);
+v.addEventListener('loadedmetadata', layout); v.addEventListener('resize', layout);
+if (window.ResizeObserver) new ResizeObserver(layout).observe(stage);
+
+function norm(cx, cy) { const r = frame.getBoundingClientRect(); return { x: clamp((cx - r.left) / r.width), y: clamp((cy - r.top) / r.height) }; }
+const r4 = n => Math.round(n * 10000) / 10000;
+
+/* ---------- pointer input ---------- */
+const ptrs = new Map();       // active pointers
+let g = null;                 // current gesture
+let lastClick = { t: 0, x: 0, y: 0, n: 0 };
+let lastMove = 0, wheelAcc = 0, wheelPos = null, wheelT = 0;
+
+stage.addEventListener('contextmenu', e => e.preventDefault());
+stage.addEventListener('pointerdown', e => {
+  if (!sessionLive) return;
+  stage.setPointerCapture(e.pointerId);
+  ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY });
+  if (panMode && zoom > 1) { g = { kind: 'pan', lx: e.clientX, ly: e.clientY }; return; }
+  if (hostOs === 'android') andDown(e); else macDown(e);
+});
+stage.addEventListener('pointermove', e => {
+  if (!sessionLive) return;
+  const p = ptrs.get(e.pointerId); if (p) { p.x = e.clientX; p.y = e.clientY; }
+  if (g && g.kind === 'pan') { panX += e.clientX - g.lx; panY += e.clientY - g.ly; g.lx = e.clientX; g.ly = e.clientY; layout(); return; }
+  if (hostOs === 'android') andMove(e); else macMove(e);
+});
+const endPtr = e => {
+  if (!sessionLive) return;
+  if (g && g.kind === 'pan') { ptrs.delete(e.pointerId); if (!ptrs.size) g = null; return; }
+  if (hostOs === 'android') andUp(e); else macUp(e);
+  ptrs.delete(e.pointerId);
+};
+stage.addEventListener('pointerup', endPtr);
+stage.addEventListener('pointercancel', endPtr);
+
+/* Android: tap / long-press / swipe, sent when the finger lifts */
+function andDown(e) {
+  if (e.pointerType === 'mouse' && e.button === 2) { send({ t: 'key', k: 'back' }); return; }
+  if (e.pointerType === 'mouse' && e.button === 1) { send({ t: 'key', k: 'home' }); return; }
+  if (g) return; // ignore extra fingers
+  const n = norm(e.clientX, e.clientY);
+  g = { kind: 'and', id: e.pointerId, t0: performance.now(), sx: e.clientX, sy: e.clientY, pts: [[r4(n.x), r4(n.y)]], moved: false, lt: 0 };
+}
+function andMove(e) {
+  if (!g || g.kind !== 'and' || g.id !== e.pointerId) return;
+  if (Math.hypot(e.clientX - g.sx, e.clientY - g.sy) > 9) g.moved = true;
+  const now = performance.now();
+  if (now - g.lt > 16) { g.lt = now; const n = norm(e.clientX, e.clientY); g.pts.push([r4(n.x), r4(n.y)]); }
+}
+function andUp(e) {
+  if (!g || g.kind !== 'and' || g.id !== e.pointerId) return;
+  const d = performance.now() - g.t0, n = norm(e.clientX, e.clientY);
+  if (!g.moved) send(d > 480 ? { t: 'long', x: r4(n.x), y: r4(n.y), d: Math.round(d) } : { t: 'tap', x: r4(n.x), y: r4(n.y) });
+  else {
+    g.pts.push([r4(n.x), r4(n.y)]);
+    let pts = g.pts; if (pts.length > 40) { const step = pts.length / 40; pts = Array.from({ length: 40 }, (_, i) => pts[Math.floor(i * step)]); pts.push(g.pts[g.pts.length - 1]); }
+    send({ t: 'swipe', pts, d: Math.round(clamp(d, 80, 4000)) });
+  }
+  g = null;
+}
+
+/* Mac: real mouse is forwarded live; touch = tap to click, long-press = right click,
+   one-finger drag = drag, two-finger drag = scroll, two-finger tap = right click */
+function clickCount(x, y) {
+  const now = performance.now();
+  const n = (now - lastClick.t < 420 && Math.hypot(x - lastClick.x, y - lastClick.y) < 14) ? lastClick.n + 1 : 1;
+  lastClick = { t: now, x, y, n: Math.min(n, 3) }; return lastClick.n;
+}
+function macDown(e) {
+  const n = norm(e.clientX, e.clientY);
+  if (e.pointerType === 'mouse') {
+    const b = e.button === 2 ? 2 : e.button === 1 ? 1 : 0;
+    send({ t: 'md', b, x: r4(n.x), y: r4(n.y), n: clickCount(e.clientX, e.clientY) }); return;
+  }
+  if (ptrs.size === 2) { // second finger: switch to scroll
+    if (g && g.dragging) send({ t: 'mu', b: 0, x: g.lx, y: g.ly, n: 1 });
+    clearTimeout(g && g.lpT);
+    const c = centroid(); g = { kind: 'scroll', cy: c.y, cx: c.x, moved: false, t0: performance.now(), first: g && g.start };
+    return;
+  }
+  if (ptrs.size > 2) return;
+  g = { kind: 'touch', id: e.pointerId, sx: e.clientX, sy: e.clientY, start: n, lx: r4(n.x), ly: r4(n.y), dragging: false, moved: false, done: false };
+  g.lpT = setTimeout(() => { if (g && g.kind === 'touch' && !g.moved) { g.done = true; send({ t: 'mm', x: g.lx, y: g.ly }); send({ t: 'md', b: 2, x: g.lx, y: g.ly, n: 1 }); send({ t: 'mu', b: 2, x: g.lx, y: g.ly, n: 1 }); if (navigator.vibrate) navigator.vibrate(15); } }, 550);
+}
+function centroid() { let x = 0, y = 0; ptrs.forEach(p => { x += p.x; y += p.y; }); return { x: x / ptrs.size, y: y / ptrs.size }; }
+function macMove(e) {
+  const now = performance.now();
+  if (e.pointerType === 'mouse') { if (now - lastMove < 12) return; lastMove = now; const n = norm(e.clientX, e.clientY); send({ t: 'mm', x: r4(n.x), y: r4(n.y) }); return; }
+  if (!g) return;
+  if (g.kind === 'scroll') {
+    if (ptrs.size < 2) return; // one finger already lifted: don't jump
+    const c = centroid(), dy = c.y - g.cy, dx = c.x - g.cx;
+    if (Math.abs(dy) + Math.abs(dx) > 2) { g.moved = true; send({ t: 'wh', dx: Math.round(-dx * 2), dy: Math.round(-dy * 2) }); g.cy = c.y; g.cx = c.x; }
+    return;
+  }
+  if (g.kind !== 'touch' || g.id !== e.pointerId || g.done) return;
+  if (!g.moved && Math.hypot(e.clientX - g.sx, e.clientY - g.sy) > 9) {
+    g.moved = true; clearTimeout(g.lpT);
+    g.dragging = true; send({ t: 'mm', x: g.lx, y: g.ly }); send({ t: 'md', b: 0, x: g.lx, y: g.ly, n: 1 });
+  }
+  if (g.dragging && now - lastMove > 12) { lastMove = now; const n = norm(e.clientX, e.clientY); g.lx = r4(n.x); g.ly = r4(n.y); send({ t: 'mm', x: g.lx, y: g.ly }); }
+}
+function macUp(e) {
+  if (e.pointerType === 'mouse') { const n = norm(e.clientX, e.clientY); const b = e.button === 2 ? 2 : e.button === 1 ? 1 : 0; send({ t: 'mu', b, x: r4(n.x), y: r4(n.y), n: lastClick.n }); return; }
+  if (!g) return;
+  if (g.kind === 'scroll') {
+    if (ptrs.size <= 1) { // last finger of the pair lifted
+      if (!g.moved && performance.now() - g.t0 < 350 && g.first) { const p = g.first; send({ t: 'mm', x: r4(p.x), y: r4(p.y) }); send({ t: 'md', b: 2, x: r4(p.x), y: r4(p.y), n: 1 }); send({ t: 'mu', b: 2, x: r4(p.x), y: r4(p.y), n: 1 }); }
+      g = null;
+    }
+    return;
+  }
+  if (g.kind !== 'touch' || g.id !== e.pointerId) return;
+  clearTimeout(g.lpT);
+  if (g.dragging) send({ t: 'mu', b: 0, x: g.lx, y: g.ly, n: 1 });
+  else if (!g.done) { const c = clickCount(e.clientX, e.clientY); send({ t: 'mm', x: g.lx, y: g.ly }); send({ t: 'md', b: 0, x: g.lx, y: g.ly, n: c }); send({ t: 'mu', b: 0, x: g.lx, y: g.ly, n: c }); }
+  g = null;
+}
+
+/* wheel */
+stage.addEventListener('wheel', e => {
+  if (!sessionLive) return; e.preventDefault();
+  let dy = e.deltaY, dx = e.deltaX; if (e.deltaMode === 1) { dy *= 16; dx *= 16; } else if (e.deltaMode === 2) { dy *= 400; dx *= 400; }
+  if (hostOs === 'mac') { send({ t: 'wh', dx: Math.round(dx), dy: Math.round(dy) }); return; }
+  // Android: turn wheel into a swipe at the cursor position
+  wheelAcc += dy; wheelPos = norm(e.clientX, e.clientY);
+  clearTimeout(wheelT);
+  wheelT = setTimeout(() => {
+    const r = frame.getBoundingClientRect(), k = clamp(wheelAcc / r.height, -0.45, 0.45), p = wheelPos;
+    const y2 = clamp(p.y - k, 0.02, 0.98);
+    send({ t: 'swipe', pts: [[r4(p.x), r4(p.y)], [r4(p.x), r4(y2)]], d: 220 }); wheelAcc = 0;
+  }, 90);
+}, { passive: false });
+
+/* ---------- keyboard ---------- */
+const andKeys = { Backspace: { t: 'bksp' }, Enter: { t: 'enter' }, Escape: { t: 'key', k: 'back' } };
+function typing() { const a = document.activeElement; return a && (a.tagName === 'INPUT' || (a.tagName === 'TEXTAREA' && a.id !== 'kbd')); }
+window.addEventListener('keydown', e => {
+  if (!sessionLive || typing()) return;
+  if (document.activeElement && document.activeElement.id === 'kbd' && (e.key === 'Unidentified' || e.keyCode === 229)) return; // soft keyboard → handled by input event
+  if ((e.metaKey || e.ctrlKey) && e.code === 'KeyV') return; // local paste → 'paste' event below
+  if (hostOs === 'mac') { e.preventDefault(); send({ t: 'kd', c: e.code }); return; }
+  e.preventDefault();
+  if (andKeys[e.key]) send(andKeys[e.key]);
+  else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey) send({ t: 'text', s: e.key });
+});
+window.addEventListener('keyup', e => {
+  if (!sessionLive || typing() || hostOs !== 'mac') return;
+  if ((e.metaKey || e.ctrlKey) && e.code === 'KeyV') return;
+  e.preventDefault(); send({ t: 'ku', c: e.code });
+});
+window.addEventListener('blur', () => { if (sessionLive && hostOs === 'mac') send({ t: 'reset' }); });
+document.addEventListener('paste', e => {
+  if (!sessionLive || typing()) return;
+  const s = (e.clipboardData || window.clipboardData).getData('text'); if (!s) return;
+  e.preventDefault(); send({ t: 'paste', s }); toast('Pasted on ' + (hostName || 'device'));
+});
+
+/* soft keyboard (phones/tablets): a hidden textarea; we diff its value */
+const kbd = $('kbd'), SENT = '​​​​';
+let composing = false;
+function resetKbd() { kbd.value = SENT; try { kbd.setSelectionRange(SENT.length, SENT.length); } catch (e) {} }
+function flushKbd() {
+  const val = kbd.value;
+  if (val === SENT) return;
+  if (val.length < SENT.length && SENT.startsWith(val)) {
+    for (let i = 0; i < SENT.length - val.length; i++) sendBksp();
+  } else {
+    const add = val.startsWith(SENT) ? val.slice(SENT.length) : val.replace(/​/g, '');
+    if (!val.startsWith(SENT)) { const lost = SENT.length - (val.match(/​/g) || []).length; for (let i = 0; i < lost; i++) sendBksp(); }
+    add.split(/(\n)/).forEach(part => { if (part === '\n') sendEnter(); else if (part) send({ t: 'text', s: part }); });
+  }
+  resetKbd();
+}
+function sendBksp() { if (hostOs === 'mac') { send({ t: 'kd', c: 'Backspace' }); send({ t: 'ku', c: 'Backspace' }); } else send({ t: 'bksp' }); }
+function sendEnter() { if (hostOs === 'mac') { send({ t: 'kd', c: 'Enter' }); send({ t: 'ku', c: 'Enter' }); } else send({ t: 'enter' }); }
+kbd.addEventListener('compositionstart', () => { composing = true; });
+kbd.addEventListener('compositionend', () => { composing = false; setTimeout(flushKbd, 0); });
+kbd.addEventListener('input', () => { if (!composing) flushKbd(); });
+kbd.addEventListener('keydown', e => { if (e.key === 'Enter' && !composing) { e.preventDefault(); e.stopPropagation(); sendEnter(); } });
+kbd.addEventListener('keyup', e => { if (e.key === 'Enter') e.stopPropagation(); });
+$('bKbd').onclick = () => { resetKbd(); kbd.focus(); $('bKbd').classList.add('on'); };
+kbd.addEventListener('blur', () => $('bKbd').classList.remove('on'));
+
+/* ---------- toolbar ---------- */
+$('bExit').onclick = disconnect;
+document.querySelectorAll('[data-key]').forEach(b => b.onclick = () => send({ t: 'key', k: b.dataset.key }));
+document.querySelectorAll('[data-combo]').forEach(b => b.onclick = () => send({ t: 'combo', c: b.dataset.combo.split(',') }));
+$('bZoom').onclick = () => { zoom = zoom >= 3 ? 1 : zoom === 1 ? 1.5 : zoom === 1.5 ? 2 : 3; if (zoom === 1) { panX = panY = 0; } $('bZoom').textContent = zoom + '×'; layout(); };
+$('bPan').onclick = () => { panMode = !panMode; $('bPan').classList.toggle('on', panMode); toast(panMode ? 'Drag to move the zoomed view. Tap ✋ again to control.' : 'Control mode'); };
+$('bFull').onclick = () => { if (document.fullscreenElement) document.exitFullscreen().catch(() => {}); else (document.documentElement.requestFullscreen ? document.documentElement.requestFullscreen() : Promise.reject()).catch(() => toast('Full screen is not available here')); };
+$('bText').onclick = () => { $('textIn').value = ''; $('textSheet').classList.remove('hidden'); setTimeout(() => $('textIn').focus(), 50); };
+$('textCancel').onclick = () => $('textSheet').classList.add('hidden');
+$('textSend').onclick = () => { const s = $('textIn').value; if (s) { send({ t: 'paste', s }); toast('Sent'); } $('textSheet').classList.add('hidden'); };
+$('textClip').onclick = () => { const s = $('textIn').value; if (s) { send({ t: 'clip', s }); toast('Copied to ' + (hostName || 'device') + ' clipboard'); } $('textSheet').classList.add('hidden'); };
+
+/* ---------- file transfer ---------- */
+const CHUNK = 16 * 1024;
+let fileQueue = [], sendingFile = false;
+$('bFile').onclick = () => $('filePick').click();
+$('filePick').onchange = e => { queueFiles(e.target.files); e.target.value = ''; };
+stage.addEventListener('dragover', e => { e.preventDefault(); $('dropHint').classList.remove('hidden'); });
+stage.addEventListener('dragleave', () => $('dropHint').classList.add('hidden'));
+stage.addEventListener('drop', e => { e.preventDefault(); $('dropHint').classList.add('hidden'); queueFiles(e.dataTransfer.files); });
+function queueFiles(list) { if (!fch || fch.readyState !== 'open') return toast('Not connected yet'); fileQueue.push(...Array.from(list || [])); if (!sendingFile) nextFile(); }
+function readChunk(blob) {
+  if (blob.arrayBuffer) return blob.arrayBuffer();
+  return new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = () => rej(r.error); r.readAsArrayBuffer(blob); });
+}
+function waitDrain() { return new Promise(res => { if (fch.bufferedAmount < 1024 * 1024) return res(); const h = () => { fch.removeEventListener('bufferedamountlow', h); res(); }; fch.addEventListener('bufferedamountlow', h); }); }
+async function nextFile() {
+  const f = fileQueue.shift(); if (!f) { sendingFile = false; return; }
+  sendingFile = true;
+  const id = rand(8);
+  try {
+    fch.send(JSON.stringify({ t: 'fs', id, name: f.name, size: f.size, mime: f.type || 'application/octet-stream' }));
+    let off = 0, lastPct = -1;
+    while (off < f.size) {
+      await waitDrain();
+      if (!fch || fch.readyState !== 'open') throw new Error('closed');
+      const buf = await readChunk(f.slice(off, off + CHUNK));
+      fch.send(buf); off += buf.byteLength;
+      const pct = Math.floor(off / f.size * 100); if (pct !== lastPct && pct % 5 === 0) { lastPct = pct; toast(`Sending ${f.name} — ${pct}%`, 4000); }
+    }
+    fch.send(JSON.stringify({ t: 'fe', id }));
+  } catch (e) { toast('File transfer stopped'); fileQueue = []; sendingFile = false; return; }
+  nextFile();
+}
+function onFileMsg(e) {
+  if (typeof e.data !== 'string') return;
+  let m; try { m = JSON.parse(e.data); } catch (_) { return; }
+  if (m.t === 'fd') toast(m.ok ? `Saved on ${hostName || 'device'}${m.where ? ' in ' + m.where : ''}` : 'The device could not save the file', 4000);
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,17 @@
+{
+  "name": "linkdesk",
+  "productName": "LinkDesk",
+  "version": "1.0.0",
+  "description": "Use your phone from your Mac and your Mac from your phone, from anywhere.",
+  "main": "main.js",
+  "author": "Pratham Bansal",
+  "license": "UNLICENSED",
+  "private": true,
+  "scripts": {
+    "start": "electron ."
+  },
+  "devDependencies": {
+    "@electron/packager": "20.3.1",
+    "electron": "45.5.0"
+  }
+}

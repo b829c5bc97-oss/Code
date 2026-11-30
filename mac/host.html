@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' wss://0.peerjs.com; style-src 'self' 'unsafe-inline'; img-src 'self' data:; script-src 'self'">
+<title>LinkDesk</title>
+<style>
+  :root{--bg:#0b0d12;--card:#151923;--line:#242a38;--text:#eef1f7;--muted:#8b93a7;--accent:#4f8cff;--accent2:#7c5cff;--ok:#2fd18b;--warn:#ffb547;--bad:#ff5d6c}
+  *{box-sizing:border-box}
+  html,body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;-webkit-user-select:none;user-select:none}
+  .drag{-webkit-app-region:drag;height:38px}
+  main{padding:0 20px 24px}
+  .logo{display:flex;align-items:center;gap:12px;margin-bottom:4px}
+  .mark{width:40px;height:40px;border-radius:11px;background:linear-gradient(135deg,var(--accent),var(--accent2));display:grid;place-items:center}
+  .mark svg{width:22px;height:22px}
+  h1{font-size:22px;margin:0}
+  .sub{color:var(--muted);margin:2px 0 16px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:16px;margin-bottom:12px}
+  .lbl{font-size:11px;letter-spacing:.6px;text-transform:uppercase;color:var(--muted);margin-bottom:4px}
+  .id{font-size:30px;font-weight:700;letter-spacing:2px;font-variant-numeric:tabular-nums;cursor:pointer;-webkit-user-select:text;user-select:text}
+  .row{display:flex;align-items:center;gap:8px}
+  .grow{flex:1}
+  .pin{font-size:22px;font-weight:700;letter-spacing:3px;font-variant-numeric:tabular-nums;-webkit-user-select:text;user-select:text}
+  button{font:inherit;color:var(--text);background:#222838;border:0;border-radius:10px;padding:8px 12px;font-weight:600;cursor:pointer}
+  button:hover{background:#2a3144}
+  button.primary{background:linear-gradient(135deg,var(--accent),var(--accent2));width:100%;padding:13px;font-size:15px}
+  button.fix{background:var(--accent)}
+  .status{display:flex;align-items:center;gap:10px;padding:12px 14px;border-radius:12px;background:#0e1118;border:1px solid var(--line)}
+  .dot{width:9px;height:9px;border-radius:50%;background:var(--warn);flex:0 0 auto}
+  .status.ok .dot{background:var(--ok);box-shadow:0 0 0 4px rgba(47,209,139,.15)}
+  .status.live .dot{background:var(--accent);box-shadow:0 0 0 4px rgba(79,140,255,.18)}
+  .perm{display:flex;align-items:center;gap:10px;padding:8px 0}
+  .perm + .perm{border-top:1px solid var(--line)}
+  .chip{font-size:12px;font-weight:700;padding:3px 9px;border-radius:9px}
+  .chip.on{color:var(--ok);background:rgba(47,209,139,.13)}
+  .chip.off{color:var(--warn);background:rgba(255,181,71,.13)}
+  .muted{color:var(--muted);font-size:12px}
+  .switch{position:relative;width:40px;height:24px;flex:0 0 auto}
+  .switch input{opacity:0;width:0;height:0}
+  .switch span{position:absolute;inset:0;background:#2a3144;border-radius:12px;transition:.15s;cursor:pointer}
+  .switch span:before{content:"";position:absolute;width:18px;height:18px;left:3px;top:3px;background:#fff;border-radius:50%;transition:.15s}
+  .switch input:checked + span{background:var(--accent)}
+  .switch input:checked + span:before{transform:translateX(16px)}
+  input[type=text],input[type=password]{width:100%;background:#0e1118;border:1px solid var(--line);color:var(--text);border-radius:10px;padding:9px 11px;font:inherit;margin-bottom:8px;-webkit-user-select:text;user-select:text}
+  input:focus{outline:none;border-color:var(--accent)}
+  details summary{cursor:pointer;color:var(--muted)}
+  .hidden{display:none!important}
+  #toast{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);background:#1d2332;border:1px solid var(--line);padding:9px 14px;border-radius:10px;opacity:0;transition:opacity .2s;pointer-events:none}
+  #toast.show{opacity:1}
+</style>
+</head>
+<body>
+<div class="drag"></div>
+<main>
+  <div class="logo">
+    <div class="mark"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="13" height="10" rx="2"/><rect x="15" y="9" width="7" height="11" rx="1.6"/><path d="M6 18h6"/></svg></div>
+    <h1>LinkDesk</h1>
+  </div>
+  <p class="sub">Use this Mac from your phone — or your phone from this Mac.</p>
+
+  <div class="card">
+    <div class="lbl">This Mac's ID</div>
+    <div class="id" id="idText" title="Click to copy">— — —</div>
+    <div style="height:10px"></div>
+    <div class="lbl">PIN</div>
+    <div class="row" id="pinView">
+      <div class="pin grow" id="pinText">••••••</div>
+      <button id="pinShow">Show</button>
+      <button id="pinEdit">Change</button>
+    </div>
+    <div class="row hidden" id="pinEditRow">
+      <input type="text" id="pinInput" class="grow" style="margin:0" placeholder="At least 6 characters">
+      <button id="pinSave" class="fix">Save</button>
+      <button id="pinCancel">Cancel</button>
+    </div>
+    <div style="height:12px"></div>
+    <div class="status" id="status"><div class="dot"></div><div class="grow" id="statusText">Starting…</div><button id="kick" class="hidden">Disconnect</button></div>
+  </div>
+
+  <div class="card" id="permCard">
+    <div class="perm">
+      <div class="grow"><b>Screen Recording</b><div class="muted">Lets your phone see this screen</div></div>
+      <span class="chip off" id="pScreen">Off</span><button class="fix" id="fixScreen">Fix</button>
+    </div>
+    <div class="perm">
+      <div class="grow"><b>Accessibility</b><div class="muted">Lets your phone click and type here</div></div>
+      <span class="chip off" id="pAx">Off</span><button class="fix" id="fixAx">Fix</button>
+    </div>
+    <div class="muted hidden" id="permHelp" style="margin-top:8px">In System Settings, turn on <b>LinkDesk</b> in the list, then click <b>Restart LinkDesk</b>. <button id="restart" style="margin-top:8px;width:100%">Restart LinkDesk</button></div>
+  </div>
+
+  <div class="card">
+    <button class="primary" id="openCtrl">Control your phone →</button>
+    <div class="muted" style="margin-top:8px;text-align:center">Turn on sharing in LinkDesk on the phone, then type its ID and PIN.</div>
+  </div>
+
+  <div class="card">
+    <div class="perm">
+      <div class="grow"><b>Keep Mac awake</b><div class="muted">So you can reach it when you're away</div></div>
+      <label class="switch"><input type="checkbox" id="optAwake"><span></span></label>
+    </div>
+    <div class="perm">
+      <div class="grow"><b>Start when Mac starts</b><div class="muted">LinkDesk waits quietly in the menu bar (⇄)</div></div>
+      <label class="switch"><input type="checkbox" id="optLogin"><span></span></label>
+    </div>
+    <details style="margin-top:8px">
+      <summary>Name &amp; connection booster</summary>
+      <div style="height:8px"></div>
+      <div class="lbl">Name shown to your phone</div>
+      <input type="text" id="nameIn">
+      <div class="lbl">Own relay (TURN) — optional, a free one is built in</div>
+      <input type="text" id="turnUrl" placeholder="turn:server:3478">
+      <input type="text" id="turnUser" placeholder="Username">
+      <input type="password" id="turnPass" placeholder="Password">
+      <button id="saveAdv">Save</button>
+    </details>
+  </div>
+  <div class="muted" style="text-align:center">Nobody can connect without your PIN. Closing this window keeps LinkDesk running in the menu bar.</div>
+</main>
+<div id="toast"></div>
+<script src="host.js"></script>
+</body>
+</html>

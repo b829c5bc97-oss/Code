@@ -1,0 +1,90 @@
+name: Build LinkDesk
+
+on:
+  push:
+    branches: [linkdesk]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: linkdesk-build
+  cancel-in-progress: true
+
+env:
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Make sure the download page exists
+        run: |
+          gh release view latest -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
+          gh release create latest -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "LinkDesk — latest build" \
+            --notes "Phone: LinkDesk.apk · Mac (M1/M2/M3/M4): LinkDesk-Mac-AppleSilicon.zip · Mac (Intel): LinkDesk-Mac-Intel.zip · Browser: controller.html"
+
+  android:
+    needs: prepare
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Keep one private signing key between builds
+        uses: actions/cache@v4
+        with:
+          path: ~/.linkdesk-signing
+          key: linkdesk-signing-v1
+      - name: Prepare signing key
+        run: |
+          D="$HOME/.linkdesk-signing"; mkdir -p "$D"
+          if [ ! -f "$D/key.p12" ]; then
+            openssl rand -hex 16 > "$D/pass"
+            keytool -genkeypair -keystore "$D/key.p12" -storetype PKCS12 -alias linkdesk -keyalg RSA -keysize 2048 \
+              -validity 10000 -storepass "$(cat "$D/pass")" -keypass "$(cat "$D/pass")" -dname "CN=LinkDesk, C=IN" >/dev/null
+          fi
+          echo "::add-mask::$(cat "$D/pass")"
+          echo "LINKDESK_KEYSTORE=$D/key.p12" >> "$GITHUB_ENV"
+          echo "LINKDESK_KEYSTORE_PASS=$(cat "$D/pass")" >> "$GITHUB_ENV"
+      - name: Build APK
+        working-directory: android
+        run: |
+          set -o pipefail
+          cp ../web/controller.html app/src/main/assets/controller.html
+          chmod +x gradlew
+          ./gradlew --no-daemon --console=plain assembleDebug 2>&1 | tee ../build.log
+          cp app/build/outputs/apk/debug/app-debug.apk ../LinkDesk.apk
+      - name: Publish APK
+        run: gh release upload latest LinkDesk.apk web/controller.html -R "$GITHUB_REPOSITORY" --clobber
+      - name: Share log on failure
+        if: failure()
+        run: |
+          { grep -nE "^e: |error:|What went wrong|FAILURE|Could not|> " build.log | head -150; echo; echo "----- last lines -----"; tail -120 build.log; } > tail.log || true
+          gh release view logs-android -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || gh release create logs-android -R "$GITHUB_REPOSITORY" --prerelease --title "Build log (Android)" --notes "log"
+          gh release edit logs-android -R "$GITHUB_REPOSITORY" --notes-file tail.log
+
+  mac:
+    needs: prepare
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Build Mac app
+        run: |
+          set -o pipefail
+          bash tools/ci-mac.sh 2>&1 | tee build.log
+      - name: Publish Mac app
+        run: gh release upload latest out/LinkDesk-Mac-AppleSilicon.zip out/LinkDesk-Mac-Intel.zip -R "$GITHUB_REPOSITORY" --clobber
+      - name: Share log on failure
+        if: failure()
+        run: |
+          { grep -nE "error:|Error|ERR!|failed" build.log | head -150; echo; echo "----- last lines -----"; tail -120 build.log; } > tail.log || true
+          gh release view logs-mac -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || gh release create logs-mac -R "$GITHUB_REPOSITORY" --prerelease --title "Build log (Mac)" --notes "log"
+          gh release edit logs-mac -R "$GITHUB_REPOSITORY" --notes-file tail.log
