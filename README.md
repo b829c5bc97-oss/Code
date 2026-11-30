@@ -21,6 +21,8 @@ Use your Android phone from your Mac, and your Mac from your phone — from anyw
 - **Files & clipboard:** drop files on the phone window; *Share → LinkDesk → Mac* on the phone; copying on the Mac makes it pasteable on the phone.
 - **Phone app:** setup checklist (Control, Notifications, Calls & contacts, Keep running), paired Macs list, auto-start on boot, “let my Mac start screen sharing”.
 
+**From any browser, anywhere:** https://b829c5bc97-oss.github.io/Code/ — type the phone's ID + PIN. Tick “Remember this browser” only on your own computer; ✕ signs out. **Data saver** (HD/SAVER button) lowers quality for slow or mobile internet.
+
 ## Using it
 
 **Mac → phone:** on the phone open LinkDesk → *Allow control* → *Start sharing*. On the Mac open LinkDesk → *Control your phone* → type the phone's ID and PIN.

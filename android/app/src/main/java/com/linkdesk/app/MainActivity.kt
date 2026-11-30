@@ -157,7 +157,7 @@ class MainActivity : Activity() {
         // ---- pair a new Mac
         val pair = card(); col.addView(pair)
         pair.addView(text("Pair a new Mac", 17f, TEXT, true))
-        pair.addView(text("On your Mac open LinkDesk → Pair phone, and type these once.", 13f, MUTED).apply { setPadding(0, dp(4), 0, dp(12)) })
+        pair.addView(text("On your Mac open LinkDesk → Pair phone, and type these once. From any other computer or phone, anywhere: open b829c5bc97-oss.github.io/Code in a browser.", 13f, MUTED).apply { setPadding(0, dp(4), 0, dp(12)) })
         pair.addView(label("Phone ID"))
         pair.addView(text(fmtId(Prefs.deviceId(this)), 28f, TEXT, true).apply {
             letterSpacing = 0.08f
