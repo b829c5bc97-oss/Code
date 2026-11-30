@@ -36,7 +36,7 @@ function makePC(side) {
     addTrack() { return { getParameters() { return { encodings: [{}] }; }, async setParameters() {} }; }
     createDataChannel(label) { const dc = new FakeDC(label); this.channels.push(dc); return dc; }
     async createOffer() { return { type: 'offer', sdp: 'v=0 fake offer' }; }
-    async createAnswer() { return { type: 'answer', sdp: 'v=0 fake answer' }; }
+    async createAnswer() { return { type: 'answer', sdp: ['v=0', 'o=- 1 2 IN IP4 127.0.0.1', 's=-', 't=0 0', 'm=video 9 UDP/TLS/RTP/SAVPF 96 102', 'a=rtpmap:96 VP8/90000', 'a=rtpmap:102 H264/90000', 'a=fmtp:102 packetization-mode=1;profile-level-id=42e01f', 'm=application 9 UDP/DTLS/SCTP webrtc-datachannel', ''].join('\r\n') }; }
     async setLocalDescription(d) {
       this.localDescription = d;
       setTimeout(() => this.onicecandidate && this.onicecandidate({ candidate: { toJSON() { return { candidate: 'candidate:1 1 udp 1 10.0.0.1 5000 typ host', sdpMid: '0', sdpMLineIndex: 0 }; } } }), 5);
@@ -55,7 +55,7 @@ function makePC(side) {
 
 // ---------------- fake phone (mirrors HostService protocol)
 const PHONE_ID = '555666777', PIN = '135790';
-const phone = { keys: new Map(), got: [], ws: null, pc: null, ctl: null, file: null, peer: null, lastAuthMode: '' };
+const phone = { keys: new Map(), got: [], ws: null, pc: null, ctl: null, file: null, peer: null, lastAuthMode: '', qrCodes: new Set(), lastQr: false, lastAnswer: '' };
 const SIG_CAND = { candidate: 'candidate:1 1 udp 2122260223 10.0.0.1 5000 typ host', sdpMid: '0', sdpMLineIndex: 0 };
 const wrap = (type, dst, payload) => ({ type: 'CANDIDATE', dst, payload: { type: 'data', connectionId: 'dc_linkdesk', candidate: SIG_CAND, ld: { t: type, p: payload } } });
 function phoneSend(dst, payload) { phone.ws.send(JSON.stringify(wrap('ANSWER', dst, payload))); }
@@ -76,7 +76,11 @@ function startPhone() {
         phone.lastAuthMode = p.mode || 'pin';
         let ok = false, name = p.name || 'Mac';
         if (p.mode === 'key') { const k = phone.keys.get(p.did); ok = !!k && sha(nonce + ':' + k) === p.proof; if (!ok) return phoneSend(src, { k: 'denied', why: 'unpaired' }); }
-        else { ok = sha(nonce + ':' + PIN) === p.proof; if (!ok) return phoneSend(src, { k: 'denied', why: 'pin' }); }
+        else {
+          ok = sha(nonce + ':' + PIN) === p.proof; phone.lastQr = false;
+          for (const c of phone.qrCodes) if (sha(nonce + ':' + c) === p.proof) { ok = true; phone.lastQr = true; phone.qrCodes.delete(c); }
+          if (!ok) return phoneSend(src, { k: 'denied', why: 'pin' });
+        }
         phone.peer = src; phone.did = p.did;
         if (phone.pc) phone.pc.close();
         const pc = phone.pc = new HostPC({ iceServers: [] });
@@ -86,7 +90,7 @@ function startPhone() {
         pc.onicecandidate = e => e.candidate && phoneSend(src, { k: 'ice', c: e.candidate.toJSON() });
         const offer = await pc.createOffer(); await pc.setLocalDescription(offer);
         phoneSend(src, { k: 'sdp', sdp: offer, ice: [], os: 'android', name: 'Galaxy Test', w: 1080, h: 2340 });
-      } else if (p.k === 'sdp') { await phone.pc.setRemoteDescription(p.sdp); phone.gotAnswer = true; }
+      } else if (p.k === 'sdp') { await phone.pc.setRemoteDescription(p.sdp); phone.gotAnswer = true; phone.lastAnswer = p.sdp.sdp; }
       else if (p.k === 'ice') { await phone.pc.addIceCandidate(p.c); }
       else if (p.k === 'bye') { phone.pc && phone.pc.close(); }
     });
@@ -94,7 +98,7 @@ function startPhone() {
 }
 function onCtl(m) {
   if (m.t === 'sub') {
-    phoneCtl({ t: 'info', os: 'android', name: 'Galaxy Test', w: 1080, h: 2340, bat: 81, notifAccess: true });
+    phoneCtl({ t: 'info', os: 'android', name: 'Galaxy Test', w: 1080, h: 2340, bat: 81, notifAccess: true, input2: true, scroll: true, pro: true });
     phoneCtl({ t: 'notif-snapshot', items: [
       { t: 'notif', key: 'k1', pkg: 'com.whatsapp', app: 'WhatsApp', icon: '', title: 'Mom', text: 'Dinner at 8?', time: Date.now() - 60000, call: false, reply: true, actions: [{ i: 0, title: 'Reply', reply: true }, { i: 1, title: 'Mark as read', reply: false }] },
       { t: 'notif', key: 'k2', pkg: 'com.google.android.gm', app: 'Gmail', icon: '', title: 'Invoice', text: 'Your invoice is ready', time: Date.now() - 120000, call: false, reply: false, actions: [] }] });
@@ -120,12 +124,20 @@ function makePhoneWindow(settings) {
           if (ch === 'pair:get') return { ...settings };
           if (ch === 'pair:save') { settings.phone = d; return true; }
           if (ch === 'pair:forget') { settings.phone = null; return true; }
+          if (ch === 'lock:get') return { locked: false };
+          if (ch === 'lock:unlock') { setTimeout(() => listeners['lock:state'] && listeners['lock:state']({ locked: false }), 5); return true; }
         },
         on: (ch, cb) => { listeners[ch] = cb; }
       };
     }
   });
-  return { dom, win: dom.window, doc: dom.window.document, ldCalls, listeners, settings };
+  const W = { dom, win: dom.window, doc: dom.window.document, ldCalls, listeners, settings, qrText: null };
+  // capture the text put into each QR code (what the phone camera would read)
+  const orig = dom.window.qrcode;
+  dom.window.qrcode = function (t, e) { const q = orig(t, e), add = q.addData; q.addData = (d, m) => { W.qrText = d; return add.call(q, d, m); }; return q; };
+  // jsdom has no layout: pretend the phone screen is 300×650 at the top-left
+  dom.window.HTMLElement.prototype.getBoundingClientRect = () => ({ left: 0, top: 0, right: 300, bottom: 650, width: 300, height: 650, x: 0, y: 0 });
+  return W;
 }
 
 (async () => {
@@ -218,6 +230,49 @@ function makePhoneWindow(settings) {
   check('file from phone saved on Mac', await waitFor(() => P.ldCalls.some(([ch, d]) => ch === 'file:end' && d.ok) && P.ldCalls.filter(([ch]) => ch === 'file:chunk').reduce((n, [, d]) => n + d.data.byteLength, 0) === 20000));
   check('phone told file was saved', await waitFor(() => phone.got.some(m => m.file && m.file.t === 'fd' && m.file.ok)));
 
+
+  // ---- picture: answer asks for a high bitrate
+  check('answer to phone asks for high bitrate', /x-google-max-bitrate=12000/.test(phone.lastAnswer) && /a=fmtp:96 x-google/.test(phone.lastAnswer), phone.lastAnswer.split('\r\n').filter(l => /fmtp/.test(l)).join(' | '));
+
+  // ---- live touch
+  const stage = $('stage') || P.doc.getElementById('frame').parentElement;
+  const ptr = (type, x, y, extra = {}) => { const ev = new P.win.MouseEvent(type, { bubbles: true, clientX: x, clientY: y, button: 0, ...extra }); Object.defineProperty(ev, 'pointerId', { value: 1 }); $('v').dispatchEvent(ev); };
+  const mark = () => phone.got.length;
+  const since = (i, t) => phone.got.slice(i).filter(m => m.t === t);
+  let i0 = mark();
+  ptr('pointerdown', 150, 325); ptr('pointerup', 150, 325);
+  check('quick click = tap at the right spot', await waitFor(() => since(i0, 'tap').some(m => m.x === 0.5 && m.y === 0.5)));
+  i0 = mark();
+  ptr('pointerdown', 150, 500); await sleep(20); ptr('pointermove', 150, 450); await sleep(20); ptr('pointermove', 150, 300); await sleep(20); ptr('pointermove', 150, 150); ptr('pointerup', 150, 150);
+  check('drag streams live finger moves (down → moves → up)', await waitFor(() => since(i0, 'tu').length === 1) && since(i0, 'td').length === 1 && since(i0, 'tm').length >= 2 && since(i0, 'swipe').length === 0, `td=${since(i0, 'td').length} tm=${since(i0, 'tm').length}`);
+  const td = since(i0, 'td')[0] || {};
+  check('finger goes down where the drag started', Math.abs(td.y - 500 / 650) < 0.001, JSON.stringify(td));
+  i0 = mark();
+  ptr('pointerdown', 100, 200); await sleep(450);
+  check('press-and-hold puts the finger down', since(i0, 'td').length === 1 && since(i0, 'tu').length === 0);
+  ptr('pointerup', 100, 200);
+  check('…and lifts it after a long-press time', await waitFor(() => since(i0, 'tu').length === 1, 2000) && since(i0, 'tap').length === 0);
+
+  // ---- scrolling (Pro mode: real scroll wheel)
+  i0 = mark();
+  $('v').dispatchEvent(new P.win.WheelEvent('wheel', { bubbles: true, cancelable: true, clientX: 150, clientY: 300, deltaY: 60 }));
+  $('v').dispatchEvent(new P.win.WheelEvent('wheel', { bubbles: true, cancelable: true, clientX: 150, clientY: 300, deltaY: 60 }));
+  check('mouse wheel → smooth scroll on phone', await waitFor(() => since(i0, 'scroll').length >= 1) && since(i0, 'scroll').reduce((a, m) => a + m.dy, 0) === 1.2 && since(i0, 'swipe').length === 0, JSON.stringify(since(i0, 'scroll')));
+
+  // ---- Touch ID lock
+  i0 = mark();
+  P.listeners['lock:state']({ locked: true });
+  check('lock covers the phone', !$('lockLayer').classList.contains('hidden'));
+  check('lock turns the phone screen off', await waitFor(() => since(i0, 'mirror').some(m => m.on === false)));
+  i0 = mark();
+  P.win.dispatchEvent(new P.win.KeyboardEvent('keydown', { key: 'z' }));
+  ptr('pointerdown', 150, 325); ptr('pointerup', 150, 325);
+  await sleep(200);
+  check('nothing can be typed or tapped while locked', since(i0, 'text').length === 0 && since(i0, 'tap').length === 0);
+  P.listeners['phone:visible'](true);
+  check('opening the window asks for Touch ID', await waitFor(() => P.ldCalls.some(([ch]) => ch === 'invoke:lock:unlock')));
+  check('after unlock the screen comes back', await waitFor(() => $('lockLayer').classList.contains('hidden') && since(i0, 'mirror').some(m => m.on === true)));
+
   // closing the window stops the screen
   P.listeners['phone:visible'](false);
   check('hiding the window turns the screen off', await waitFor(() => sent('mirror').some(m => m.on === false)));
@@ -229,10 +284,21 @@ function makePhoneWindow(settings) {
   check('no PIN prompt on reconnect', $('pairLayer').classList.contains('hidden'));
 
   // phone removes this Mac → window asks to pair again
-  phone.keys.clear();
+  phone.keys.clear(); P.qrText = null;
   phoneSend(phone.peer, { k: 'bye' });
   check('removed Mac goes back to pairing screen', await waitFor(() => !$('pairLayer').classList.contains('hidden'), 12000));
   check('Mac forgot the old key', P.settings.phone === null);
+
+  // ---- QR pairing: Mac shows a code, phone scans it, done
+  check('pair screen shows a QR code', await waitFor(() => /^LINKDESK1:linkdesk-p-[a-z0-9]{12}:[a-z0-9]{20}:/.test(P.qrText || '') && /<svg/.test($('qr').innerHTML)), P.qrText);
+  const [, qrPeer, qrCode, qrName] = (P.qrText || '').split(':');
+  check('QR carries the Mac name', decodeURIComponent(qrName || '') === 'Test MacBook');
+  P.listeners['phone:visible'](true);
+  phone.qrCodes.add(qrCode);
+  phoneSend(qrPeer, { k: 'scan', id: PHONE_ID, name: 'Galaxy Test' });
+  check('scan → paired without typing anything', await waitFor(() => P.settings.phone && P.settings.phone.key && phone.lastQr, 12000), 'qr=' + phone.lastQr);
+  check('QR pairing shows the phone', await waitFor(() => $('pairLayer').classList.contains('hidden')));
+  check('one-time QR code was used up', phone.qrCodes.size === 0);
 
   const failed = results.filter(r => !r[1]).length;
   console.log(`\n${results.length - failed}/${results.length} checks passed`);

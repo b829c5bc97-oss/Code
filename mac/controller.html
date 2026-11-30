@@ -392,7 +392,11 @@ async function onOffer(p) {
   (p.ice || []).forEach(s => s && s.urls && ice.push(s));
   const t = store.get('turn', {}); if (t.urls) ice.push(t);
   pc = new RTCPeerConnection({ iceServers: ice });
-  pc.ontrack = e => { $('v').srcObject = e.streams[0] || new MediaStream([e.track]); };
+  pc.ontrack = e => {
+    $('v').srcObject = e.streams[0] || new MediaStream([e.track]);
+    try { e.receiver.playoutDelayHint = 0; } catch (err) {}
+    try { e.receiver.jitterBufferTarget = 0; } catch (err) {}
+  };
   pc.ondatachannel = e => {
     if (e.channel.label === 'ctl') {
       ctl = e.channel; ctl.onmessage = onCtl;
@@ -410,10 +414,44 @@ async function onOffer(p) {
   };
   enterSession();
   await pc.setRemoteDescription(p.sdp);
+  preferH264(pc);
   remoteSet = true; pendingIce.splice(0).forEach(c => pc.addIceCandidate(c).catch(() => {}));
   const ans = await pc.createAnswer();
   await pc.setLocalDescription(ans);
-  sig.send('OFFER', hostPeer, { k: 'sdp', sdp: { type: 'answer', sdp: pc.localDescription.sdp } });
+  sig.send('OFFER', hostPeer, { k: 'sdp', sdp: { type: 'answer', sdp: tuneSdp(pc.localDescription.sdp) } });
+}
+
+/* Prefer H.264 (hardware encoders: sharper, less delay) and start at a higher bitrate. */
+function preferH264(pc) {
+  try {
+    if (!window.RTCRtpReceiver || !RTCRtpReceiver.getCapabilities) return;
+    const caps = RTCRtpReceiver.getCapabilities('video'); if (!caps) return;
+    const isH = c => /h264/i.test(c.mimeType);
+    const h264 = caps.codecs.filter(isH);
+    if (!h264.length) return;
+    h264.sort((a, b) => (/profile-level-id=64/.test(b.sdpFmtpLine || '') ? 1 : 0) - (/profile-level-id=64/.test(a.sdpFmtpLine || '') ? 1 : 0));
+    const order = [...h264, ...caps.codecs.filter(c => !isH(c))];
+    pc.getTransceivers().forEach(t => { if (t.receiver && t.receiver.track && t.receiver.track.kind === 'video' && t.setCodecPreferences) t.setCodecPreferences(order); });
+  } catch (e) {}
+}
+function tuneSdp(sdp) {
+  const extra = 'x-google-max-bitrate=12000;x-google-min-bitrate=1200;x-google-start-bitrate=5000';
+  const lines = sdp.split('\r\n'), codecs = new Set(), hasFmtp = new Set();
+  let video = false;
+  lines.forEach(l => {
+    if (l.startsWith('m=')) video = l.startsWith('m=video');
+    else if (video) { let m = /^a=rtpmap:(\d+) (VP8|VP9|H264|AV1)\//i.exec(l); if (m) codecs.add(m[1]); m = /^a=fmtp:(\d+) /.exec(l); if (m) hasFmtp.add(m[1]); }
+  });
+  video = false;
+  const out = [];
+  for (const l of lines) {
+    if (l.startsWith('m=')) video = l.startsWith('m=video');
+    let m;
+    if (video && (m = /^a=fmtp:(\d+) /.exec(l)) && codecs.has(m[1]) && !/x-google-max-bitrate/.test(l)) { out.push(l + ';' + extra); continue; }
+    out.push(l);
+    if (video && (m = /^a=rtpmap:(\d+) /.exec(l)) && codecs.has(m[1]) && !hasFmtp.has(m[1])) out.push('a=fmtp:' + m[1] + ' ' + extra);
+  }
+  return out.join('\r\n');
 }
 
 function enterSession() {
@@ -501,7 +539,7 @@ let lastMove = 0, wheelAcc = 0, wheelPos = null, wheelT = 0;
 stage.addEventListener('contextmenu', e => e.preventDefault());
 stage.addEventListener('pointerdown', e => {
   if (!sessionLive) return;
-  stage.setPointerCapture(e.pointerId);
+  try { if (stage.setPointerCapture) stage.setPointerCapture(e.pointerId); } catch (err) {}
   ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY });
   if (panMode && zoom > 1) { g = { kind: 'pan', lx: e.clientX, ly: e.clientY }; return; }
   if (hostOs === 'android') andDown(e); else macDown(e);

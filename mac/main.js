@@ -6,7 +6,7 @@
 
 const {
   app, BrowserWindow, Tray, Menu, nativeImage, ipcMain, desktopCapturer, session, screen,
-  powerSaveBlocker, clipboard, shell, systemPreferences, Notification, globalShortcut
+  powerSaveBlocker, clipboard, shell, systemPreferences, Notification, globalShortcut, powerMonitor
 } = require('electron');
 const path = require('path');
 const fs = require('fs');
@@ -24,6 +24,8 @@ let lastClip = '';
 let callNote = null;
 const liveNotes = new Map();
 let tray = null;
+let locked = true;          // Touch ID lock (see "lock" below)
+let authWaiters = [];
 let helper = null;
 let settings = null;
 let quitting = false;
@@ -59,6 +61,8 @@ function loadSettings() {
   if (s.phone && !(s.phone.id && s.phone.key)) s.phone = null;
   if (typeof s.clipSync !== 'boolean') s.clipSync = true;
   if (typeof s.notifs !== 'boolean') s.notifs = true;
+  if (typeof s.lock !== 'boolean') s.lock = true;
+  if (![1, 5, 10, 30, 60].includes(s.lockMin)) s.lockMin = 10;
   settings = s;
   saveSettings();
 }
@@ -88,8 +92,18 @@ function helperPath() {
 function startHelper() {
   const p = helperPath();
   if (!fs.existsSync(p)) { console.error('LinkDesk input helper missing at', p); return; }
-  helper = spawn(p, [], { stdio: ['pipe', 'ignore', 'inherit'] });
+  helper = spawn(p, [], { stdio: ['pipe', 'pipe', 'inherit'] });
   helper.stdin.on('error', () => {});
+  let buf = '';
+  helper.stdout.setEncoding('utf8');
+  helper.stdout.on('data', d => {
+    buf += d;
+    let i;
+    while ((i = buf.indexOf('\n')) >= 0) {
+      const line = buf.slice(0, i); buf = buf.slice(i + 1);
+      try { const m = JSON.parse(line); if ('auth' in m) { const w = authWaiters; authWaiters = []; w.forEach(f => f(!!m.auth)); } } catch (e) {}
+    }
+  });
   helper.on('exit', () => { helper = null; if (!quitting) setTimeout(startHelper, 1500); });
 }
 
@@ -202,6 +216,7 @@ function updateTray() {
   items.push({ type: 'separator' });
   items.push({ label: sessionActive ? `This Mac is controlled by ${sessionName}` : `This Mac: ${fmtId(settings.deviceId)}`, enabled: false });
   items.push({ label: 'Show LinkDesk', click: showHost });
+  if (settings.lock && !locked) items.push({ label: 'Lock LinkDesk now', accelerator: 'Control+Command+L', click: () => { lockNow(); } });
   items.push({ label: 'Control another phone or computer…', click: openController });
   items.push({ type: 'separator' });
   if (sessionActive) items.push({ label: 'Disconnect', click: () => hostWin && hostWin.webContents.send('cmd', 'disconnect') });
@@ -213,9 +228,44 @@ function notify(title, body) {
   try { if (Notification.isSupported()) new Notification({ title, body, silent: true }).show(); } catch (e) {}
 }
 
+// ------------------------------------------------------------------ lock (Touch ID)
+
+function broadcastLock() {
+  for (const w of [hostWin, phoneWin]) if (w && !w.isDestroyed()) w.webContents.send('lock:state', { locked });
+  updateTray();
+}
+function lockNow() {
+  if (!settings || !settings.lock || locked) return;
+  locked = true;
+  broadcastLock();
+}
+function helperAuth(reason) {
+  return new Promise(resolve => {
+    if (!helper) return resolve(false);
+    authWaiters.push(resolve);
+    toHelper({ t: 'auth', reason });
+    setTimeout(() => { const i = authWaiters.indexOf(resolve); if (i >= 0) { authWaiters.splice(i, 1); resolve(false); } }, 120000);
+  });
+}
+async function unlockApp() {
+  if (!locked) return true;
+  let ok = false;
+  try {
+    if (systemPreferences.canPromptTouchID()) { await systemPreferences.promptTouchID('unlock your phone in LinkDesk'); ok = true; }
+    else ok = await helperAuth('unlock your phone in LinkDesk');
+  } catch (e) {
+    ok = await helperAuth('unlock your phone in LinkDesk'); // Touch ID cancelled → offer the Mac password
+  }
+  if (ok) { locked = false; broadcastLock(); }
+  return ok;
+}
+
 // ------------------------------------------------------------------ IPC
 
 ipcMain.handle('settings:get', () => ({ ...settings, version: app.getVersion() }));
+ipcMain.handle('lock:get', () => ({ locked: !!(settings.lock && locked), enabled: settings.lock, minutes: settings.lockMin, touchId: (() => { try { return systemPreferences.canPromptTouchID(); } catch (e) { return false; } })() }));
+ipcMain.handle('lock:unlock', () => unlockApp());
+ipcMain.on('lock:now', () => { if (settings.lock) { locked = false; lockNow(); } });
 
 ipcMain.handle('settings:set', (_e, patch) => {
   if (!patch || typeof patch !== 'object') return settings;
@@ -225,6 +275,11 @@ ipcMain.handle('settings:set', (_e, patch) => {
   if (typeof patch.openAtLogin === 'boolean') settings.openAtLogin = patch.openAtLogin;
   if (typeof patch.clipSync === 'boolean') settings.clipSync = patch.clipSync;
   if (typeof patch.notifs === 'boolean') settings.notifs = patch.notifs;
+  if (typeof patch.lockMin === 'number' && [1, 5, 10, 30, 60].includes(patch.lockMin)) settings.lockMin = patch.lockMin;
+  if (typeof patch.lock === 'boolean') {
+    settings.lock = patch.lock;
+    if (!patch.lock) { locked = false; broadcastLock(); }
+  }
   if (patch.turn && typeof patch.turn === 'object') {
     settings.turn = {
       urls: String(patch.turn.urls || '').trim(),
@@ -286,7 +341,10 @@ ipcMain.on('phone:notify', (_e, n) => {
   if (!n || !Notification.isSupported()) return;
   let icon;
   try { if (n.icon) icon = nativeImage.createFromDataURL('data:image/png;base64,' + n.icon); } catch (err) {}
-  const note = new Notification({
+  const hide = settings.lock && locked; // locked: don't show message text to whoever is at the Mac
+  const note = new Notification(hide ? {
+    title: String(n.app || 'Phone'), body: 'New notification — unlock LinkDesk to read it', icon, silent: false
+  } : {
     title: String(n.title || n.app || 'Phone'), subtitle: n.title ? String(n.app || '') : '', body: String(n.text || ''),
     hasReply: !!n.reply, replyPlaceholder: 'Reply…', icon, silent: false
   });
@@ -302,10 +360,13 @@ ipcMain.on('phone:call', (_e, c) => {
   if (callNote) { try { callNote.close(); } catch (err) {} callNote = null; }
   if (c && c.state === 'ringing' && Notification.isSupported()) {
     callNote = new Notification({
-      title: String(c.name || 'Incoming call'), subtitle: 'Your phone is ringing', body: 'Answer here, then talk on your phone or earbuds.',
+      title: settings.lock && locked ? 'Incoming call' : String(c.name || 'Incoming call'), subtitle: 'Your phone is ringing', body: 'Answer here, then talk on your phone or earbuds.',
       actions: [{ type: 'button', text: 'Answer' }, { type: 'button', text: 'Decline' }], closeButtonText: 'Ignore', silent: false
     });
-    callNote.on('action', (_ev, i) => { if (phoneWin) phoneWin.webContents.send('phone:call-action', i === 0 ? 'answer' : 'decline'); });
+    callNote.on('action', async (_ev, i) => {
+      if (settings.lock && locked && !(await unlockApp())) return;
+      if (phoneWin) phoneWin.webContents.send('phone:call-action', i === 0 ? 'answer' : 'decline');
+    });
     callNote.on('click', showPhone);
     callNote.show();
   }
@@ -434,6 +495,14 @@ app.whenReady().then(() => {
     }).catch(() => callback({}));
   });
 
+  locked = !!settings.lock;
+  try {
+    powerMonitor.on('lock-screen', lockNow);
+    powerMonitor.on('suspend', lockNow);
+  } catch (e) {}
+  setInterval(() => {
+    try { if (settings.lock && !locked && powerMonitor.getSystemIdleTime() >= settings.lockMin * 60) lockNow(); } catch (e) {}
+  }, 20000);
   createHostWindow();
   if (settings.phone) createPhoneWindow(); // stays hidden; keeps the phone linked for notifications & calls
   tray = new Tray(nativeImage.createEmpty());

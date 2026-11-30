@@ -55,11 +55,22 @@
   .btns button{flex:1}
   .kbd{font-size:11px;background:#222838;border-radius:6px;padding:2px 6px;color:#cfd5e2}
   a.link{color:var(--accent);cursor:pointer;text-decoration:none;font-weight:600}
+  #lock{position:fixed;inset:0;z-index:50;background:radial-gradient(120% 80% at 50% 0%,#1b2140 0%,#07080c 70%);display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:24px;-webkit-app-region:drag}
+  #lock button{-webkit-app-region:no-drag;width:auto;margin-top:16px}
+  .lk{width:62px;height:62px;border-radius:50%;background:rgba(255,255,255,.08);display:grid;place-items:center;margin-bottom:12px}
+  .lk svg{width:30px;height:30px}
+  select{background:#0e1118;color:var(--text);border:1px solid var(--line);border-radius:8px;padding:5px 8px;font:inherit}
   #toast{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);background:#1d2332;border:1px solid var(--line);padding:9px 14px;border-radius:10px;opacity:0;transition:opacity .2s;pointer-events:none}
   #toast.show{opacity:1}
 </style>
 </head>
 <body>
+<div id="lock" class="hidden">
+  <div class="lk"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg></div>
+  <div style="font-size:19px;font-weight:700">LinkDesk is locked</div>
+  <div class="muted" style="margin-top:6px">Your phone and this Mac's PIN stay hidden until you unlock.</div>
+  <button class="primary" id="unlockBtn">Unlock with Touch ID</button>
+</div>
 <div class="drag"></div>
 <main>
   <div class="logo">
@@ -84,6 +95,10 @@
     <div class="perm">
       <div class="grow"><b>Copy on Mac → paste on phone</b><div class="muted">Your clipboard follows you to the phone</div></div>
       <label class="switch"><input type="checkbox" id="optClip"><span></span></label>
+    </div>
+    <div class="perm">
+      <div class="grow"><b>Lock with Touch ID</b><div class="muted">Asks for your fingerprint when LinkDesk opens, after the Mac sleeps or locks, and after <select id="lockMin"><option value="1">1</option><option value="5">5</option><option value="10">10</option><option value="30">30</option><option value="60">60</option></select> min idle</div></div>
+      <label class="switch"><input type="checkbox" id="optLock"><span></span></label>
     </div>
     <div class="muted" style="margin-top:6px">Open your phone with <span class="kbd">⌥ ⌘ P</span> · From any other computer: <b>b829c5bc97-oss.github.io/Code</b></div>
   </div>

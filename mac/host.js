@@ -309,6 +309,14 @@ async function init() {
   $('phOpen').onclick = () => ld.send('open-phone');
   $('phForget').onclick = () => { if (confirmForget()) ld.send('phone:forget'); };
   ld.on('phone-status', renderPhone);
+  $('optLock').checked = S.lock !== false;
+  $('lockMin').value = String(S.lockMin || 10);
+  $('optLock').onchange = async e => { S = await ld.invoke('settings:set', { lock: e.target.checked }); };
+  $('lockMin').onchange = async e => { S = await ld.invoke('settings:set', { lockMin: Number(e.target.value) }); };
+  $('unlockBtn').onclick = async () => { $('unlockBtn').disabled = true; try { await ld.invoke('lock:unlock'); } catch (err) {} $('unlockBtn').disabled = false; };
+  const applyLock = st => { $('lock').classList.toggle('hidden', !(st && st.locked)); if (st && st.locked) { pinShown = false; renderPin(); } };
+  ld.on('lock:state', applyLock);
+  try { const l = await ld.invoke('lock:get'); applyLock(l); if (l && !l.touchId) $('unlockBtn').textContent = 'Unlock with your Mac password'; } catch (err) {}
   renderPhone(await ld.invoke('phone:status:get'));
   $('optAwake').onchange = async e => { S = await ld.invoke('settings:set', { keepAwake: e.target.checked }); };
   $('optLogin').onchange = async e => { S = await ld.invoke('settings:set', { openAtLogin: e.target.checked }); };

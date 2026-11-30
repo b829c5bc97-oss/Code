@@ -23,6 +23,14 @@ Use your Android phone from your Mac, and your Mac from your phone — from anyw
 
 **From any browser, anywhere:** https://b829c5bc97-oss.github.io/Code/ — type the phone's ID + PIN. Tick “Remember this browser” only on your own computer; ✕ signs out. **Data saver** (HD/SAVER button) lowers quality for slow or mobile internet.
 
+## What's new in v3
+
+- **Pro mode (Shizuku):** the phone shows its screen with no "Start now" prompt every time, in sharper quality (up to 1920 px, 60 fps, H.264 hardware video), with real touch and smooth mouse-wheel scrolling. Without Shizuku the app falls back to normal screen sharing.
+- **Live touch:** the phone finger follows the mouse in real time (drag, hold, long-press menus), not a recorded swipe.
+- **QR pairing:** the Mac / web page shows a QR code; in the phone app tap *📷 Scan QR code*. Typing the ID + PIN still works.
+- **Touch ID lock:** the Mac app locks on start, when the Mac sleeps or locks, and after idle time (1–60 min). While locked the phone screen is off and notification banners hide the message text. Remembered browsers can use a fingerprint / Windows Hello lock (WebAuthn).
+- **Typing fix:** WhatsApp's grey "Message" hint is no longer treated as text.
+
 ## Using it
 
 **Mac → phone:** on the phone open LinkDesk → *Allow control* → *Start sharing*. On the Mac open LinkDesk → *Control your phone* → type the phone's ID and PIN.
@@ -41,6 +49,8 @@ Signalling messages: controller→host use type `OFFER` with `payload.k` = `hell
 
 Control channel (`ctl`, JSON): Android host — `tap`, `long`, `swipe{pts,d}`, `key{k}`, `text{s}`, `bksp`, `enter`, `paste{s}`, `clip{s}`. Mac host — `mm/md/mu{x,y,b,n}`, `wh{dx,dy}`, `kd/ku{c}`, `combo{c[]}`, `text{s}`, `paste{s}`, `clip{s}`, `reset`. Coordinates are 0–1 of the real screen. Host → controller: `info{os,name,w,h,bat}`, `warn{s}`.
 
+v3 additions — control: `td/tm/tu{x,y}` (finger down / move / up), `scroll{x,y,dx,dy}` (Pro mode), host `info` gains `input2`, `scroll`, `pro`. QR pairing: the Mac/web page listens as `linkdesk-p-<random>` and shows `LINKDESK1:<that id>:<one-time code>:<Mac name>`; the phone sends `ANSWER {k:'scan', id, name}` to it, then the Mac logs in with `mode:'pin'` using the one-time code (valid 2 minutes, used once).
+
 File channel (`file`): `fs{id,name,size,mime}`, binary 16 KB chunks, `fe{id}`; host replies `fd{id,ok,where}`.
 
 v2 additions — auth `mode:'key'` with `did` (denied `why:'unpaired'` if the phone removed that Mac). Control: controller → phone `mirror{on}`, `sub{notif}`, `pair-req{did,name}`, `unpair`, `notif-reply{key,text}`, `notif-action{key,i}`, `notif-open{key}`, `notif-dismiss{key}`, `call-answer`, `call-end`, `dial{number}`, `contacts{q}`, `wa{number,text,send}`, `launch{pkg}`; phone → controller `mirror{state:on|off|asking|denied}`, `paired{key,id,name}`, `notif{…}`, `notif-snapshot{items}`, `notif-removed{key}`, `notif-replied`, `call{state,name}`, `contacts{items}`, `clip-to-mac{s}`. The file channel works both ways. All signalling messages travel inside PeerJS-style `CANDIDATE` messages (field `ld`), because the public server drops anything else.
@@ -54,3 +64,5 @@ v2 additions — auth `mode:'key'` with `did` (denied `why:'unpaired'` if the ph
 - Android may stop sharing if the phone restarts; open LinkDesk and tap *Start sharing* again.
 - The Mac app is signed only for this Mac; after a rebuild, macOS may ask for Screen Recording / Accessibility again.
 - Only the Mac's main display is shared.
+- Pro mode needs Shizuku running. On non-rooted phones Shizuku must be started again after each phone restart (Wireless debugging → Start in the Shizuku app).
+- A browser QR visit without “Remember” lasts for that visit only; if it drops, scan again.

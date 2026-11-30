@@ -14,6 +14,7 @@
 import Foundation
 import CoreGraphics
 import ApplicationServices
+import LocalAuthentication
 
 setvbuf(stdout, nil, _IOLBF, 0)
 
@@ -179,6 +180,16 @@ func resetAll() {
     mods = []
 }
 
+// Touch ID with Mac-password fallback (used when the app can't prompt Touch ID itself).
+func authenticate(_ reason: String) {
+    let ctx = LAContext()
+    var err: NSError?
+    guard ctx.canEvaluatePolicy(.deviceOwnerAuthentication, error: &err) else { print("{\"auth\":false}"); return }
+    ctx.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) { ok, _ in
+        print("{\"auth\":\(ok ? "true" : "false")}")
+    }
+}
+
 func reportAx(prompt: Bool) {
     let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: prompt] as CFDictionary
     let ok = AXIsProcessTrustedWithOptions(opts)
@@ -205,6 +216,7 @@ while let line = readLine(strippingNewline: true) {
     case "reset": resetAll()
     case "ax": reportAx(prompt: false)
     case "ax-prompt": reportAx(prompt: true)
+    case "auth": authenticate((obj["reason"] as? String) ?? "unlock LinkDesk")
     default: break
     }
 }

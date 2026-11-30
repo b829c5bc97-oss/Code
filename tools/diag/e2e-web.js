@@ -55,7 +55,7 @@ function makePC(side) {
 
 // ---------------- fake phone (mirrors HostService protocol)
 const PHONE_ID = '555666777', PIN = '135790';
-const phone = { keys: new Map(), got: [], ws: null, pc: null, ctl: null, file: null, peer: null, lastAuthMode: '' };
+const phone = { keys: new Map(), got: [], ws: null, pc: null, ctl: null, file: null, peer: null, lastAuthMode: '', qrCodes: new Set(), lastQr: false };
 const SIG_CAND = { candidate: 'candidate:1 1 udp 2122260223 10.0.0.1 5000 typ host', sdpMid: '0', sdpMLineIndex: 0 };
 const wrap = (type, dst, payload) => ({ type: 'CANDIDATE', dst, payload: { type: 'data', connectionId: 'dc_linkdesk', candidate: SIG_CAND, ld: { t: type, p: payload } } });
 function phoneSend(dst, payload) { phone.ws.send(JSON.stringify(wrap('ANSWER', dst, payload))); }
@@ -76,7 +76,11 @@ function startPhone() {
         phone.lastAuthMode = p.mode || 'pin';
         let ok = false, name = p.name || 'Mac';
         if (p.mode === 'key') { const k = phone.keys.get(p.did); ok = !!k && sha(nonce + ':' + k) === p.proof; if (!ok) return phoneSend(src, { k: 'denied', why: 'unpaired' }); }
-        else { ok = sha(nonce + ':' + PIN) === p.proof; if (!ok) return phoneSend(src, { k: 'denied', why: 'pin' }); }
+        else {
+          ok = sha(nonce + ':' + PIN) === p.proof; phone.lastQr = false;
+          for (const c of phone.qrCodes) if (sha(nonce + ':' + c) === p.proof) { ok = true; phone.lastQr = true; phone.qrCodes.delete(c); }
+          if (!ok) return phoneSend(src, { k: 'denied', why: 'pin' });
+        }
         phone.peer = src; phone.did = p.did;
         if (phone.pc) phone.pc.close();
         const pc = phone.pc = new HostPC({ iceServers: [] });
@@ -104,7 +108,8 @@ function onCtl(m) {
   else if (m.t === 'unpair') phone.keys.delete(phone.did);
 }
 
-function makeWebWindow() {
+const fp = { creates: 0, gets: 0, ok: true };
+function makeWebWindow(seed) {
   const created = [], notes = [];
   let html = fs.readFileSync(ROOT + '/mac/phone.html', 'utf8')
     .replace("host: '0.peerjs.com', port: 443", "host: '127.0.0.1', port: 9002").replace(/wss:\/\//g, 'ws://');
@@ -117,9 +122,18 @@ function makeWebWindow() {
       win.URL.revokeObjectURL = () => {};
       win.HTMLAnchorElement.prototype.click = function () { created.push('download:' + this.download); };
       win.Notification = function (t, o) { notes.push(t); }; win.Notification.permission = 'granted'; win.Notification.requestPermission = () => Promise.resolve('granted');
+      // fake fingerprint reader (WebAuthn platform authenticator)
+      win.PublicKeyCredential = { isUserVerifyingPlatformAuthenticatorAvailable: async () => true };
+      Object.defineProperty(win.navigator, 'credentials', { value: {
+        create: async () => { fp.creates++; return { rawId: new Uint8Array([7, 7, 7, 7]).buffer }; },
+        get: async () => { fp.gets++; if (!fp.ok) throw new Error('NotAllowedError'); return { id: 'x' }; } } });
+      if (seed) for (const [k, v] of Object.entries(seed)) win.localStorage.setItem('linkdesk.web.' + k, JSON.stringify(v));
     }
   });
-  return { dom, win: dom.window, doc: dom.window.document, created, notes };
+  const W = { dom, win: dom.window, doc: dom.window.document, created, notes, qrText: null };
+  const orig = dom.window.qrcode;
+  dom.window.qrcode = function (t, e) { const q = orig(t, e), add = q.addData; q.addData = (d, m) => { W.qrText = d; return add.call(q, d, m); }; return q; };
+  return W;
 }
 (async () => {
   await sleep(300);
@@ -170,8 +184,39 @@ function makeWebWindow() {
   const subs2 = sent('sub').length;
   phoneSend(phone.peer, { k: 'bye' });
   check('web: remembered browser reconnects with key', await waitFor(() => sent('sub').length > subs2 && phone.lastAuthMode === 'key', 12000));
+
+  // ---- fingerprint lock offered after pairing a remembered browser
+  check('web: offers fingerprint lock after remembering', await waitFor(() => !$('fpOffer').classList.contains('hidden')));
+  $('fpYes').click();
+  check('web: fingerprint registered', await waitFor(() => fp.creates === 1 && JSON.parse(W.win.localStorage.getItem('linkdesk.web.cred') || 'null') === 'BwcHBw=='));
+  const savedPhone = JSON.parse(W.win.localStorage.getItem('linkdesk.web.phone'));
+  fp.ok = false; const g0 = fp.gets;
+  const L = makeWebWindow({ phone: savedPhone, cred: 'BwcHBw==', did: JSON.parse(W.win.localStorage.getItem('linkdesk.web.did') || 'null') });
+  const $L = id => L.doc.getElementById(id);
+  check('web: reopening the page is locked', await waitFor(() => !$L('lockLayer').classList.contains('hidden')) && $L('unlockBtn').textContent === 'Unlock with fingerprint');
+  check('web: asks for the fingerprint straight away', await waitFor(() => fp.gets > g0));
+  await sleep(200);
+  check('web: wrong finger keeps it locked', !$L('lockLayer').classList.contains('hidden'));
+  fp.ok = true; $L('unlockBtn').click();
+  check('web: right finger unlocks', await waitFor(() => $L('lockLayer').classList.contains('hidden')));
+  L.win.close();
   $('bHide').click();
   check('web: sign out removes the trusted key from phone', await waitFor(() => phone.keys.size === 0 && W.win.localStorage.getItem('linkdesk.web.phone') === 'null'));
+
+
+  // ---- QR in a browser that is NOT remembered: works for this visit, nothing kept
+  check('web: start screen shows a QR code', await waitFor(() => /^LINKDESK1:/.test(W.qrText || '')), W.qrText);
+  $('pairRemember').checked = false;
+  const [, qp, qc] = W.qrText.split(':');
+  phone.qrCodes.add(qc);
+  const keysBefore = phone.keys.size, subsQ = sent('sub').length;
+  phoneSend(qp, { k: 'scan', id: PHONE_ID, name: 'Galaxy Test' });
+  check('web: QR scan connects', await waitFor(() => sent('sub').length > subsQ && phone.lastQr, 12000));
+  check('web: QR visit shows the phone, not the QR again', await waitFor(() => $('pairLayer').classList.contains('hidden')));
+  check('web: QR visit not remembered anywhere', phone.keys.size === keysBefore && W.win.localStorage.getItem('linkdesk.web.phone') === 'null');
+  W.qrText = null;
+  phoneSend(phone.peer, { k: 'bye' });
+  check('web: after QR visit drops, a fresh QR is shown', await waitFor(() => !$('pairLayer').classList.contains('hidden') && /^LINKDESK1:/.test(W.qrText || ''), 12000));
 
   const failed = results.filter(r => !r[1]).length;
   console.log(`\n${results.length - failed}/${results.length} checks passed`);
