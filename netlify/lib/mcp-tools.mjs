@@ -46,7 +46,7 @@ function postView(p, byId) {
     captions: Object.keys(p.captions || {}).length ? p.captions : undefined,
     title: p.title || undefined,
     media: (p.media || []).map((m) => ({ id: m.id, kind: m.kind, name: m.name })),
-    music: p.music ? (p.music.mode === "ig" ? `Instagram library song: ${p.music.name || p.music.audioId}${p.music.artist ? ` – ${p.music.artist}` : ""} (song ${p.music.audioVol}%, video ${p.music.videoVol}%)` : p.music.mode === "app" ? `Song added in the Instagram app by Pratham: ${p.music.name}${p.music.part ? ` (${p.music.part})` : ""}` : `Song mixed into the video${p.music.name ? `: ${p.music.name}` : ""}, from ${p.music.startSec}s`) : undefined,
+    music: p.music ? (p.music.mode === "ig" ? `Instagram library song: ${p.music.name || p.music.audioId}${p.music.artist ? ` – ${p.music.artist}` : ""} (song ${p.music.audioVol}%, video ${p.music.videoVol}%)` : p.music.mode === "app" ? `Named song: ${p.music.name}${p.music.part ? ` (${p.music.part})` : ""}. Social HQ finds it in Instagram's library and adds it automatically when posting; a reminder to add it by hand only if no version exists.` : `Song mixed into the video${p.music.name ? `: ${p.music.name}` : ""}, from ${p.music.startSec}s`) : undefined,
     needsYourOk: p.status === "needs_ok" || undefined,
     note: p.note || undefined,
   };
