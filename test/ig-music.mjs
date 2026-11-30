@@ -206,3 +206,24 @@ assert.equal(t4.status, "reminder", "Instagram refused the song: a reminder, nev
 assert.match(t4.note, /didn't post it with/);
 assert.equal(posted2.length, 2);
 console.log("✓ \"add it in Instagram\" Reels now post by themselves with the named song; a reminder only if it can't be found");
+
+// --- a Reel waiting for its song can be sent automatically again (retry / reschedule) ---
+const { prepareNow, updatePost } = await import("../netlify/lib/posts.mjs");
+refuseSong = true;
+const vid9 = await saveBuffer({ name: "s.mp4", mime: "video/mp4", buf: Buffer.from("V") });
+const r9 = await createPost({ accountIds: ["instagram-950"], type: "reel", caption: "Oddly satisfying", media: [{ id: vid9.id, kind: "video", name: "s.mp4", mime: "video/mp4" }], music: { mode: "app", name: "Last Christmas – Wham!" }, scheduledAt: past() });
+await publishPost(r9.id, "https://hq.test", { platformsOverride: { instagram: igApp } });
+assert.equal((await getPost(r9.id)).targets["instagram-950"].status, "reminder");
+refuseSong = false;
+await prepareNow(r9.id, { retry: true });
+await publishPost(r9.id, "https://hq.test", { platformsOverride: { instagram: igApp } });
+const r9b = await getPost(r9.id);
+assert.equal(r9b.targets["instagram-950"].status, "posted", "\"Post it for me with the song\" posts it");
+assert.match(r9b.targets["instagram-950"].note, /Song added automatically/);
+refuseSong = true;
+const r10 = await createPost({ accountIds: ["instagram-950"], type: "reel", caption: "Later", media: [{ id: vid9.id, kind: "video", name: "s.mp4", mime: "video/mp4" }], music: { mode: "app", name: "Last Christmas – Wham!" }, scheduledAt: past() });
+await publishPost(r10.id, "https://hq.test", { platformsOverride: { instagram: igApp } });
+const later = new Date(Date.now() + 3600e3).toISOString();
+const r10b = await updatePost(r10.id, { scheduledAt: later });
+assert.deepEqual([r10b.status, r10b.targets["instagram-950"].status], ["scheduled", "pending"], "a song reminder can be put back on the schedule");
+console.log("✓ a Reel waiting for its song can be posted with it later or put back on the schedule");

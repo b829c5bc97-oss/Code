@@ -314,7 +314,7 @@ async function screenOverview(q) {
     ? `<section class="card" id="reminders"><h2>Post these by hand</h2><p class="muted">Posts Social HQ can't send by itself: Facebook personal profiles, and Reels with a song from Instagram's library. Copy the caption, download the photo or video, post it, then tick it off.</p>
       ${d.reminders.map((r, i) => `<div class="file-row" style="align-items:flex-start;flex-wrap:wrap">
         <div class="stack" style="gap:6px;flex:1 1 260px;min-width:0"><b>${esc(r.accountName)} · ${esc(whenText(r.post.scheduledAt))}</b>${r.song ? `<span class="note good" style="font-weight:600">🎵 In Instagram, add the song: ${esc(r.song.name)}${r.song.part ? ` · ${esc(r.song.part)}` : ""}</span>` : ""}<span class="muted" style="white-space:pre-wrap">${esc(r.caption ?? (r.post.captions?.manual || r.post.captions?.facebook || r.post.caption || ""))}</span></div>
-        <div class="row">${canShareFiles() && !r.post.mediaDeleted && r.post.media.length === 1 ? `<button class="btn sm primary" data-share="${i}" type="button">Share to Instagram</button>` : ""}<button class="btn sm" data-copy="${i}" type="button">Copy caption</button>${r.post.mediaDeleted ? "" : r.post.media.map((m) => `<button class="btn sm" data-dl="${esc(m.id)}" data-name="${esc(m.name)}" type="button">Download ${esc(m.kind)}</button>`).join("")}<button class="btn sm primary" data-done="${esc(r.post.id)}" data-acc="${esc(r.accountId)}" type="button">Mark as posted</button></div>
+        <div class="row">${r.song ? `<button class="btn sm primary" data-autosongpost="${esc(r.post.id)}" type="button">Post it for me with the song</button>` : ""}${canShareFiles() && !r.post.mediaDeleted && r.post.media.length === 1 ? `<button class="btn sm${r.song ? "" : " primary"}" data-share="${i}" type="button">Share to Instagram</button>` : ""}<button class="btn sm" data-copy="${i}" type="button">Copy caption</button>${r.post.mediaDeleted ? "" : r.post.media.map((m) => `<button class="btn sm" data-dl="${esc(m.id)}" data-name="${esc(m.name)}" type="button">Download ${esc(m.kind)}</button>`).join("")}<button class="btn sm primary" data-done="${esc(r.post.id)}" data-acc="${esc(r.accountId)}" type="button">Mark as posted</button></div>
       </div>`).join("")}</section>`
     : "";
   const rows = d.accounts.map((a) => `<tr>
@@ -392,6 +392,19 @@ function bindShare(list) {
 }
 function bindReminders(list) {
   bindShare(list);
+  $$("[data-autosongpost]").forEach((b) => (b.onclick = async () => {
+    b.disabled = true;
+    b.textContent = "Posting with the song…";
+    try {
+      await api("POST", `/api/posts/${b.dataset.autosongpost}/retry`);
+      toast("Posting it with the song. It shows as posted in a minute or two.");
+      setTimeout(render, 4000);
+    } catch (e) {
+      toast(e.message || "Couldn't post it");
+      b.disabled = false;
+      b.textContent = "Post it for me with the song";
+    }
+  }));
   $$("[data-copy]").forEach((b) => (b.onclick = async () => {
     const r = list[Number(b.dataset.copy)];
     await navigator.clipboard.writeText(r.caption ?? (r.post.captions?.manual || r.post.captions?.facebook || r.post.caption || ""));
@@ -632,6 +645,50 @@ function musicForSave(m) {
 function fmtSec(s) {
   s = Math.max(0, Math.round(Number(s) || 0));
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+}
+// "Add it in Instagram" songs: show which song Instagram has for the name, so it can be heard before posting.
+function appFoundHtml(M) {
+  if (!M.name) return "";
+  if (M._finding) return `<span class="muted small">Looking for "${esc(M.name)}" in Instagram's library…</span>`;
+  const f = M._found;
+  if (!f || M._foundFor !== `${M.name}|${M.part || ""}`) return "";
+  if (f.error) return `<span class="muted small">${esc(f.error)}</span>`;
+  if (!f.found) return `<div class="note small">Instagram doesn't have this song for apps. At post time you'll get a reminder with a one-tap "Share to Instagram" button instead.</div>`;
+  const g = f.song;
+  return `<div class="file-row" style="gap:10px;align-items:center;padding:8px 10px;border:1px solid var(--line-2);border-radius:10px">
+      ${g.cover ? `<img src="${esc(g.cover)}" alt="" style="width:40px;height:40px;border-radius:6px;object-fit:cover">` : `<span style="font-size:24px">🎵</span>`}
+      <div class="stack" style="gap:2px;flex:1;min-width:0"><b style="font-size:13px">✓ Posts with: ${esc(g.name)}</b><span class="muted small">${esc(g.artist || "")}${g.kind === "original_sound" ? " · trending sound" : " · library song"}${g.seconds ? ` · ${g.seconds}s` : ""}${g.otherVersion ? " · another version of the same song" : g.asked && g.asked !== M.name ? " · the backup song" : ""}</span></div>
+      ${g.preview ? `<button class="btn sm" type="button" id="m-found-play">▶ Listen</button>` : ""}
+    </div>`;
+}
+async function appFind(M, acc) {
+  if (!acc || !M.name || !M.name.trim()) return;
+  const key = `${M.name}|${M.part || ""}`;
+  M._finding = true;
+  const box = $("#m-found");
+  if (box) box.innerHTML = appFoundHtml(M);
+  try {
+    M._found = await api("GET", `/api/music/instagram/find?account=${encodeURIComponent(acc.id)}&name=${encodeURIComponent(M.name)}&part=${encodeURIComponent(M.part || "")}`);
+  } catch (e) {
+    M._found = { error: e.message || "Couldn't check Instagram's library right now." };
+  }
+  M._foundFor = key;
+  M._finding = false;
+  const b2 = $("#m-found");
+  if (b2 && `${M.name}|${M.part || ""}` === key) {
+    b2.innerHTML = appFoundHtml(M);
+    bindAppFound(M);
+  }
+}
+function bindAppFound(M) {
+  const b = $("#m-found-play");
+  if (!b) return;
+  b.onclick = () => {
+    if (M._audio && !M._audio.paused) { M._audio.pause(); b.textContent = "▶ Listen"; return; }
+    M._audio = M._audio && M._audio.src === M._found.song.preview ? M._audio : new Audio(M._found.song.preview);
+    M._audio.onended = () => (b.textContent = "▶ Listen");
+    M._audio.play().then(() => (b.textContent = "❚❚ Stop")).catch(() => toast("Couldn't play the preview"));
+  };
 }
 async function fetchMediaBlob(id) {
   const meta = await api("GET", `/api/media/${id}`);
@@ -998,6 +1055,7 @@ async function screenCreate(q) {
           <label class="f" style="flex:2 1 220px">Song name<input type="text" id="m-name" value="${esc(M.name || "")}" placeholder="e.g. Kesariya – Arijit Singh"></label>
           <label class="f" style="flex:1 1 160px">Backup song or part<input type="text" id="m-part" value="${esc(M.part || "")}" placeholder="e.g. Backup: November – Past Day"></label>
         </div>
+        <div id="m-found">${appFoundHtml(M)}</div>
         <label class="check"><input type="checkbox" id="m-keepvoice" ${M.keepVoice ? "checked" : ""}> Keep the video's own sound under the song</label>
         <span class="muted small">At post time Social HQ finds this song in Instagram's library by itself (songs and trending sounds, where the famous songs are; if that exact version isn't there, another clean version of the same song) and posts the Reel with it. Instagram decides which part plays. Only if no version exists do you get a reminder to add it in the Instagram app, with a one-tap "Share to Instagram" button on your phone.${others.length ? ` ${others.join(" and ")} in this post still ${others.length > 1 ? "go" : "goes"} out automatically, without the song.` : ""}</span>`;
     }
@@ -1045,6 +1103,17 @@ async function screenCreate(q) {
     if (pt) pt.oninput = () => (C.music.part = pt.value);
     const kv = $("#m-keepvoice");
     if (kv) kv.onchange = () => (C.music.keepVoice = kv.checked);
+    if (mode === "app") {
+      const igAcc = selected().find((a) => a.platform === "instagram");
+      const look = () => {
+        clearTimeout(M._findT);
+        M._findT = setTimeout(() => appFind(M, igAcc), 700);
+      };
+      if (nm) nm.addEventListener("input", look);
+      if (pt) pt.addEventListener("input", look);
+      bindAppFound(M);
+      if (M.name && M._foundFor !== `${M.name}|${M.part || ""}` && !M._finding) appFind(M, igAcc);
+    }
     if (mode !== "mix" || !M.mediaId) return;
 
     // Lengths and the drawing of the song (loaded once).

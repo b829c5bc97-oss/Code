@@ -8,7 +8,7 @@ import { HttpError, clean, istDateKey, dateKeysBetween } from "./util.mjs";
 import { normaliseMusic, musicProblems } from "./music.mjs";
 
 const TYPES = ["post", "reel", "carousel", "story", "short", "pin", "text"];
-const EDITABLE = ["draft", "needs_ok", "scheduled", "failed", "partial"];
+const EDITABLE = ["draft", "needs_ok", "scheduled", "failed", "partial", "reminder"];
 
 function keyFor(post) {
   return post.scheduledAt ? `post/${istDateKey(post.scheduledAt)}/${post.id}` : `post/draft/${post.id}`;
@@ -268,7 +268,11 @@ export async function prepareNow(id, { retry = false } = {}) {
   const prevKey = keyFor(post);
   if (post.status === "publishing") throw new HttpError(400, "This post is already going out.");
   if (retry) {
-    for (const t of Object.values(post.targets || {})) if (t.status === "failed") Object.assign(t, { status: "pending", error: "", tries: 0 });
+    for (const t of Object.values(post.targets || {})) {
+      if (t.status === "failed") Object.assign(t, { status: "pending", error: "", tries: 0 });
+      // A Reel waiting for its song to be added by hand: try adding the song automatically again.
+      else if (t.status === "reminder" && t.song) Object.assign(t, { status: "pending", note: "", song: undefined });
+    }
   }
   post.retryAt = null;
   const hasPending = Object.values(post.targets || {}).some((t) => t.status === "pending");

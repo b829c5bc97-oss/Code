@@ -639,6 +639,27 @@ route("GET", "/api/music/instagram", async ({ url }) => {
   if (account.platform !== "instagram" || !p?.searchAudio) throw new HttpError(400, "Pick an Instagram account to search its song library.");
   return json(await p.searchAudio({ settings, account, type: url.searchParams.get("type") || "music", q: url.searchParams.get("q") || "", after: url.searchParams.get("after") || "" }));
 });
+// The song Social HQ would attach for a song named by hand, so the editor can show and play it.
+route("GET", "/api/music/instagram/find", async ({ url }) => {
+  const { account, settings, p } = await liveAccount(String(url.searchParams.get("account") || ""));
+  if (account.platform !== "instagram") throw new HttpError(400, "Use an Instagram account.");
+  const name = String(url.searchParams.get("name") || "").slice(0, 160);
+  if (!name.trim()) throw new HttpError(400, "Write the song name.");
+  const { findNamedSong } = await import("../lib/music.mjs");
+  const keep = new Map();
+  const song = await findNamedSong({
+    name,
+    part: String(url.searchParams.get("part") || "").slice(0, 300),
+    search: async (type, q) => {
+      const items = (await p.searchAudio({ settings, account, type, q })).items;
+      items.forEach((i) => keep.set(i.id, i));
+      return items;
+    },
+  });
+  if (!song) return json({ found: false });
+  const it = keep.get(song.audioId) || {};
+  return json({ found: true, song: { id: song.audioId, name: song.name, artist: song.artist, kind: song.kind, seconds: Math.round((song.durationMs || 0) / 1000), cover: it.cover || "", preview: it.preview || "", link: it.link || "", otherVersion: !!song.otherVersion, asked: song.asked } });
+});
 // Picks the song an account with automatic songs would use for this post, and checks with
 // Instagram (without posting) that the Reel can be made with it.
 route("POST", "/api/music/instagram/check", async ({ req, context }) => {
