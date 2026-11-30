@@ -43,9 +43,15 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = "17" }
+    buildFeatures { aidl = true }
 }
 
 dependencies {
     implementation("io.getstream:stream-webrtc-android:1.3.8")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    // Pro mode: runs a small helper with "developer" (shell) rights through the Shizuku app
+    implementation("dev.rikka.shizuku:api:13.1.5")
+    implementation("dev.rikka.shizuku:provider:13.1.5")
+    // QR scanner from Google Play services (no camera permission needed)
+    implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
 }

@@ -29,6 +29,9 @@ import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
+import com.google.mlkit.vision.barcode.common.Barcode
+import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
+import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import kotlin.math.roundToInt
 
 class MainActivity : Activity() {
@@ -65,10 +68,15 @@ class MainActivity : Activity() {
     private lateinit var swAuto: Switch
     private val rows = ArrayList<Triple<TextView, TextView, () -> Boolean>>()
     private var pinShown = false
+    private lateinit var proChip: TextView
+    private lateinit var proBtn: TextView
+    private val shellL: () -> Unit = { refresh() }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         @Suppress("DEPRECATION") run { window.statusBarColor = BG; window.navigationBarColor = BG }
+        ShellBridge.init(this)
+        ShellBridge.tryBind()
         setContentView(build())
         if (Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
@@ -82,12 +90,15 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         HostService.onStatus = { runOnUiThread { refresh() } }
+        ShellBridge.addListener(shellL)
+        ShellBridge.tryBind()
         refresh()
     }
 
     override fun onPause() {
         super.onPause()
         HostService.onStatus = null
+        ShellBridge.removeListener(shellL)
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
@@ -141,7 +152,24 @@ class MainActivity : Activity() {
         setupTitle = text("", 17f, TEXT, true)
         setup.addView(setupTitle)
         setup.addView(text("Each one is a single switch. You only do this once.", 13f, MUTED).apply { setPadding(0, dp(4), 0, dp(8)) })
-        setup.addView(accessRow("Control", "Tap, swipe and type from your Mac", "Turn on", { ControlService.isEnabled(this) }) { openAccessibility() })
+        proChip = TextView(this).apply {
+            textSize = 12f; typeface = Typeface.DEFAULT_BOLD
+            setPadding(dp(10), dp(4), dp(10), dp(4))
+            layoutParams = LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(8) }
+        }
+        proBtn = pill("Set up", ACCENT, TEXT, small = true).apply { setOnClickListener { proAction() } }
+        setup.addView(row().apply {
+            setPadding(0, dp(9), 0, dp(9))
+            addView(LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+                addView(text("Pro mode  ★", 15f, TEXT, true))
+                addView(text("No “share screen” prompts, sharper picture, smooth scrolling (uses the free Shizuku app)", 12f, MUTED))
+            })
+            addView(proChip)
+            addView(proBtn)
+        })
+        setup.addView(accessRow("Control", "Tap and type from your Mac (backup when Pro mode is off)", "Turn on", { ControlService.isEnabled(this) }) { openAccessibility() })
         setup.addView(accessRow("Notifications", "See and reply to WhatsApp & messages on your Mac", "Turn on", { NotifService.isEnabled(this) }) { openNotifAccess() })
         setup.addView(accessRow("Calls & contacts", "Answer, hang up and call from your Mac", "Allow", { phonePermsGranted() }) { requestPermissions(PHONE_PERMS, REQ_PHONE) })
         setup.addView(accessRow("Keep running", "Stops Android from closing LinkDesk", "Allow", {
@@ -158,6 +186,8 @@ class MainActivity : Activity() {
         val pair = card(); col.addView(pair)
         pair.addView(text("Pair a new Mac", 17f, TEXT, true))
         pair.addView(text("On your Mac open LinkDesk → Pair phone, and type these once. From any other computer or phone, anywhere: open b829c5bc97-oss.github.io/Code in a browser.", 13f, MUTED).apply { setPadding(0, dp(4), 0, dp(12)) })
+        pair.addView(pill("📷  Scan QR code on your Mac or browser", ACCENT, TEXT, gradient = true).apply { setOnClickListener { scanToPair() } })
+        pair.addView(text("Or type these instead:", 13f, MUTED).apply { setPadding(0, dp(14), 0, dp(6)) })
         pair.addView(label("Phone ID"))
         pair.addView(text(fmtId(Prefs.deviceId(this)), 28f, TEXT, true).apply {
             letterSpacing = 0.08f
@@ -242,7 +272,21 @@ class MainActivity : Activity() {
             chip.background = GradientDrawable().apply { setColor(if (on) 0x222FD18B else 0x22FFB547); cornerRadius = dp(10).toFloat() }
             btn.visibility = if (on) View.GONE else View.VISIBLE
         }
-        setupTitle.text = if (done == rows.size) "All set ✓" else "Set up access  ($done of ${rows.size})"
+        val ps = ShellBridge.state(this)
+        val proOn = ps == ShellBridge.State.READY
+        proChip.text = if (proOn) "On ✓" else if (ps == ShellBridge.State.CONNECTING) "…" else "Off"
+        proChip.setTextColor(if (proOn) OK else WARN)
+        proChip.background = GradientDrawable().apply { setColor(if (proOn) 0x222FD18B else 0x22FFB547); cornerRadius = dp(10).toFloat() }
+        proBtn.visibility = if (proOn) View.GONE else View.VISIBLE
+        proBtn.text = when (ps) {
+            ShellBridge.State.NOT_INSTALLED -> "Get Shizuku"
+            ShellBridge.State.NOT_RUNNING -> "How to start"
+            ShellBridge.State.NO_PERMISSION -> "Allow"
+            else -> "Connect"
+        }
+        if (proOn) done++
+        val total = rows.size + 1
+        setupTitle.text = if (done == total) "All set ✓" else "Set up access  ($done of $total)"
 
         val pin = Prefs.pin(this)
         pinView.text = if (pinShown) pin else "•".repeat(pin.length.coerceAtMost(8))
@@ -285,6 +329,86 @@ class MainActivity : Activity() {
             HostService.start(this)
             heroBtn.postDelayed({ refresh() }, 600)
         }
+    }
+
+    private fun proAction() {
+        when (ShellBridge.state(this)) {
+            ShellBridge.State.NOT_INSTALLED -> {
+                AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+                    .setTitle("Pro mode")
+                    .setMessage(
+                        "Pro mode uses Shizuku, a free and widely used app that gives LinkDesk “developer” rights — the same way the popular scrcpy tool works.\n\n" +
+                            "With it: no “share screen” prompts (even after the phone locks), a sharper picture, smooth scrolling and reliable typing.\n\n" +
+                            "Step 1: install Shizuku from the Play Store."
+                    )
+                    .setPositiveButton("Open Play Store") { _, _ -> openStore() }
+                    .setNegativeButton("Later", null).show()
+            }
+            ShellBridge.State.NOT_RUNNING -> showShizukuSteps()
+            ShellBridge.State.NO_PERMISSION -> ShellBridge.requestPermission()
+            else -> { ShellBridge.tryBind(); toast("Connecting to Pro mode…") }
+        }
+    }
+
+    private fun openStore() {
+        try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=" + ShellBridge.SHIZUKU_PKG))) }
+        catch (_: Exception) { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://play.google.com/store/apps/details?id=" + ShellBridge.SHIZUKU_PKG))) }
+    }
+
+    private fun showShizukuSteps() {
+        AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+            .setTitle("Start Shizuku (once per restart)")
+            .setMessage(
+                "First time only:\n" +
+                    "1. Settings → About phone → Software information → tap “Build number” 7 times (turns on Developer options).\n" +
+                    "2. Connect the phone to any Wi-Fi.\n\n" +
+                    "Then:\n" +
+                    "3. Open Shizuku → “Start via Wireless debugging” → follow its steps (the first time it asks you to pair with a code from Settings → Developer options → Wireless debugging).\n" +
+                    "4. Come back here and tap “Allow”.\n\n" +
+                    "After the phone restarts, just open Shizuku and tap Start again.\n\n" +
+                    "If Wireless debugging won't turn on: Settings → Security and privacy → Auto Blocker → off."
+            )
+            .setPositiveButton("Open Shizuku") { _, _ ->
+                val i = packageManager.getLaunchIntentForPackage(ShellBridge.SHIZUKU_PKG)
+                if (i != null) startActivity(i) else openStore()
+            }
+            .setNeutralButton("Developer options") { _, _ ->
+                try { startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)) } catch (_: Exception) {
+                    try { startActivity(Intent(Settings.ACTION_DEVICE_INFO_SETTINGS)) } catch (_: Exception) {}
+                }
+            }
+            .setNegativeButton("Close", null).show()
+    }
+
+    // ------------------------------------------------------------------ QR pairing
+
+    private fun scanToPair() {
+        val opts = GmsBarcodeScannerOptions.Builder().setBarcodeFormats(Barcode.FORMAT_QR_CODE).build()
+        try {
+            GmsBarcodeScanning.getClient(this, opts).startScan()
+                .addOnSuccessListener { b -> handleScan(b.rawValue ?: "") }
+                .addOnFailureListener { toast("Couldn't open the scanner. Type the ID and PIN instead.") }
+        } catch (t: Throwable) { toast("Couldn't open the scanner. Type the ID and PIN instead.") }
+    }
+
+    private fun handleScan(raw: String) {
+        val parts = raw.split(':')
+        if (parts.size < 3 || parts[0] != "LINKDESK1") { toast("That isn't a LinkDesk pairing code."); return }
+        val peer = parts[1]
+        val code = parts[2]
+        val name = if (parts.size > 3) Uri.decode(parts.subList(3, parts.size).joinToString(":")) else "your Mac"
+        if (!HostService.running) HostService.start(this)
+        toast("Pairing with $name…")
+        var tries = 0
+        val h = android.os.Handler(mainLooper)
+        val attempt = object : Runnable {
+            override fun run() {
+                val svc = HostService.instance
+                if (svc != null && svc.isSignalOpen() && svc.qrPair(peer, code)) return
+                if (++tries < 40) h.postDelayed(this, 250) else toast("Couldn't reach the internet. Try again.")
+            }
+        }
+        h.post(attempt)
     }
 
     private fun phonePermsGranted() = PHONE_PERMS.all { checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }

@@ -35,6 +35,8 @@ import android.telephony.TelephonyManager
 import android.util.DisplayMetrics
 import android.util.Log
 import android.view.Display
+import android.view.KeyEvent
+import android.view.MotionEvent
 import org.json.JSONArray
 import org.json.JSONObject
 import org.webrtc.DataChannel
@@ -50,7 +52,7 @@ import org.webrtc.PeerConnectionFactory
 import org.webrtc.RtpReceiver
 import org.webrtc.RtpSender
 import org.webrtc.RtpTransceiver
-import org.webrtc.ScreenCapturerAndroid
+import org.webrtc.VideoCapturer
 import org.webrtc.SessionDescription
 import org.webrtc.SurfaceTextureHelper
 import org.webrtc.VideoSource
@@ -108,7 +110,11 @@ class HostService : Service(), Signaling.Listener {
     private val sendIo = Executors.newSingleThreadExecutor()
     private var eglBase: EglBase? = null
     private var factory: PeerConnectionFactory? = null
-    private var capturer: ScreenCapturerAndroid? = null
+    private var capturer: VideoCapturer? = null
+    private var captureKind: String? = null           // "shell" (Pro mode) or "projection"
+    private val pairCodes = HashMap<String, Long>()    // one-time QR pairing codes → expiry
+    private val shellListener: () -> Unit = { onShellChanged() }
+    private var idleStop: Runnable? = null
     private var source: VideoSource? = null
     private var track: VideoTrack? = null
     private var texHelper: SurfaceTextureHelper? = null
@@ -150,6 +156,21 @@ class HostService : Service(), Signaling.Listener {
     override fun onCreate() {
         super.onCreate()
         instance = this
+        ShellBridge.init(this)
+        ShellBridge.addListener(shellListener)
+        ShellBridge.tryBind()
+    }
+
+    /** Pro mode became available (or went away). */
+    private fun onShellChanged() {
+        val s = session
+        if (ShellBridge.service != null) {
+            if (s != null && s.mirrorOn && (track == null || askedAt > 0) && captureKind != "projection") {
+                if (startShellCapture()) { askedAt = 0; attachTrack(s); sendMirror(s, "on") }
+            }
+        } else if (captureKind == "shell") stopCapture()
+        sendInfo()
+        onStatus?.invoke()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -172,7 +193,7 @@ class HostService : Service(), Signaling.Listener {
 
         if (data != null && track == null) {
             try {
-                startCapture(data)
+                startCaptureWith(ProjectionCapturer(data) { main.post { stopCapture() } }, "projection")
             } catch (t: Throwable) {
                 Log.e(TAG, "capture failed", t)
                 startInForeground(projection = false)
@@ -285,21 +306,29 @@ class HostService : Service(), Signaling.Listener {
             .createPeerConnectionFactory()
     }
 
-    private fun startCapture(data: Intent) {
+    /** Video size: the phone's own shape, long side up to 1920 px (sharp text), multiples of 8. */
+    private fun captureSize(): Pair<Int, Int> {
+        if (screenW == 0) readScreenSize()
+        val long = max(screenW, screenH).coerceAtLeast(1)
+        val scale = min(1.0, 1920.0 / long)
+        return align8((screenW * scale).toInt()) to align8((screenH * scale).toInt())
+    }
+
+    private fun align8(v: Int) = max(8, (v / 8) * 8)
+
+    private fun startCaptureWith(cap: VideoCapturer, kind: String) {
         val f = factory ?: return
         val egl = eglBase ?: return
-        val cap = ScreenCapturerAndroid(data, object : MediaProjection.Callback() {
-            override fun onStop() { main.post { stopCapture() } }
-        })
+        stopCapture()
         val helper = SurfaceTextureHelper.create("LinkDeskCapture", egl.eglBaseContext)
         val src = f.createVideoSource(true)
         cap.initialize(helper, applicationContext, src.capturerObserver)
         readScreenSize()
-        // A square canvas fits the screen in both portrait and landscape, so rotating the
-        // phone never needs a new capture (Android 14+ allows only one per permission).
-        val side = align16(min(MAX_SIDE, max(screenW, screenH)))
-        cap.startCapture(side, side, 30)
+        val (w, h) = captureSize()
+        cap.startCapture(w, h, 60)
+        src.adaptOutputFormat(max(w, h), min(w, h), 60)
         capturer = cap
+        captureKind = kind
         texHelper = helper
         source = src
         track = f.createVideoTrack("screen0", src)
@@ -308,14 +337,29 @@ class HostService : Service(), Signaling.Listener {
         setStatus(if (connectedTo != null) "Connected" else "Ready — your Mac can connect")
     }
 
-    /** Screen sharing stopped (by the user or Android) — stay reachable in link mode. */
+    /** Pro mode capture: no prompt. Returns false if the helper couldn't mirror the screen. */
+    private fun startShellCapture(): Boolean {
+        val svc = ShellBridge.service ?: return false
+        try {
+            if (!getSystemService(PowerManager::class.java).isInteractive) svc.key(KeyEvent.KEYCODE_WAKEUP)
+        } catch (_: Throwable) {}
+        val cap = ShellScreenCapturer(svc)
+        startCaptureWith(cap, "shell")
+        if (!cap.ok) { stopCapture(); return false }
+        return true
+    }
+
+    /** Screen sharing stopped (by the user, Android or idling) — stay reachable in link mode. */
     private fun stopCapture() {
+        val cap = capturer ?: return
+        val kind = captureKind
+        capturer = null
+        captureKind = null
         session?.videoSender?.let { try { it.setTrack(null, false) } catch (_: Throwable) {} }
         displayListener?.let { getSystemService(DisplayManager::class.java).unregisterDisplayListener(it) }
         displayListener = null
-        try { capturer?.stopCapture() } catch (_: Throwable) {}
-        try { capturer?.dispose() } catch (_: Throwable) {}
-        capturer = null
+        try { cap.stopCapture() } catch (_: Throwable) {}
+        try { cap.dispose() } catch (_: Throwable) {}
         try { track?.dispose() } catch (_: Throwable) {}
         track = null
         try { source?.dispose() } catch (_: Throwable) {}
@@ -323,7 +367,7 @@ class HostService : Service(), Signaling.Listener {
         try { texHelper?.dispose() } catch (_: Throwable) {}
         texHelper = null
         screenOn = false
-        if (running) startInForeground(projection = false)
+        if (running && kind == "projection") startInForeground(projection = false)
         session?.let { if (it.mirrorOn) sendMirror(it, "off") }
         onStatus?.invoke()
     }
@@ -347,7 +391,12 @@ class HostService : Service(), Signaling.Listener {
                 if (displayId != Display.DEFAULT_DISPLAY) return
                 val ow = screenW; val oh = screenH
                 readScreenSize()
-                if (ow != screenW || oh != screenH) sendInfo()
+                if (ow != screenW || oh != screenH) {
+                    val (w, h) = captureSize()
+                    try { capturer?.changeCaptureFormat(w, h, 60) } catch (t: Throwable) { Log.w(TAG, "resize", t) }
+                    try { source?.adaptOutputFormat(max(w, h), min(w, h), 60) } catch (_: Throwable) {}
+                    sendInfo()
+                }
             }
         }
         getSystemService(DisplayManager::class.java).registerDisplayListener(l, main)
@@ -356,6 +405,7 @@ class HostService : Service(), Signaling.Listener {
 
     /** Opens Android's "share your screen?" prompt; for a paired Mac LinkDesk can press Start itself. */
     private fun requestCapture(s: Session) {
+        if (ShellBridge.service != null && startShellCapture()) { attachTrack(s); sendMirror(s, "on"); return }
         val now = System.currentTimeMillis()
         if (now - askedAt < 25_000) { sendMirror(s, "asking"); return }
         askedAt = now
@@ -443,7 +493,11 @@ class HostService : Service(), Signaling.Listener {
             startSession(src, entry.name, did, paired = true)
             return
         }
-        if (!same(sha256Hex(ch.first + ":" + Prefs.pin(this)), proof)) {
+        val now = System.currentTimeMillis()
+        pairCodes.entries.removeAll { it.value < now }
+        val code = pairCodes.keys.firstOrNull { same(sha256Hex(ch.first + ":" + it), proof) }
+        if (code != null) pairCodes.remove(code)
+        else if (!same(sha256Hex(ch.first + ":" + Prefs.pin(this)), proof)) {
             fails.addLast(System.currentTimeMillis())
             reply(src, JSONObject().put("k", "denied").put("why", "pin"))
             return
@@ -541,10 +595,17 @@ class HostService : Service(), Signaling.Listener {
             s.videoSender?.let { sender ->
                 val p = sender.parameters
                 p.encodings.forEach {
-                    it.maxBitrateBps = if (s.dataSaver) 700_000 else 3_000_000
-                    it.maxFramerate = if (s.dataSaver) 15 else 30
+                    it.maxBitrateBps = if (s.dataSaver) 1_200_000 else 10_000_000
+                    it.minBitrateBps = if (s.dataSaver) 250_000 else 1_200_000
+                    it.maxFramerate = if (s.dataSaver) 24 else 60
                     it.scaleResolutionDownBy = if (s.dataSaver) 1.6 else 1.0
                 }
+                // Keep motion smooth while scrolling instead of freezing to protect resolution.
+                try {
+                    val field = p.javaClass.getField("degradationPreference")
+                    val value = field.type.enumConstants?.firstOrNull { (it as Enum<*>).name == "BALANCED" }
+                    if (value != null) field.set(p, value)
+                } catch (_: Throwable) {}
                 sender.setParameters(p)
             }
         } catch (t: Throwable) { Log.w(TAG, "bitrate", t) }
@@ -651,7 +712,10 @@ class HostService : Service(), Signaling.Listener {
             .put("features", JSONArray(listOf("notif", "calls", "contacts", "wa", "files", "pair")))
             .put("notifAccess", NotifService.isEnabled(this))
             .put("phoneAccess", hasPhonePerms())
-            .put("control", ControlService.instance != null)
+            .put("control", ControlService.instance != null || ShellBridge.service != null)
+            .put("input2", true)
+            .put("scroll", ShellBridge.service != null)
+            .put("pro", ShellBridge.service != null)
         if (bat in 0..100) j.put("bat", bat)
         sendCtl(j)
     }
@@ -671,10 +735,12 @@ class HostService : Service(), Signaling.Listener {
             "mirror" -> {
                 s.mirrorOn = m.optBoolean("on")
                 if (s.mirrorOn) {
+                    idleStop?.let { main.removeCallbacks(it) }
                     if (track != null) { attachTrack(s); sendMirror(s, "on") } else requestCapture(s)
                 } else {
                     detachTrack(s)
                     sendMirror(s, "off")
+                    if (captureKind == "shell") scheduleIdleStop()
                 }
             }
             "quality" -> {
@@ -724,6 +790,7 @@ class HostService : Service(), Signaling.Listener {
             "clip" -> setClipboard(m.optString("s"))
             "paste" -> {
                 val text = m.optString("s")
+                if (ShellBridge.service != null) { pasteViaShell(text); return }
                 val svc = ControlService.instance
                 if (svc == null || !svc.typeText(text)) {
                     setClipboard(text)
@@ -731,9 +798,10 @@ class HostService : Service(), Signaling.Listener {
                 }
             }
             else -> {
+                if (shellInput(m)) return
                 val svc = ControlService.instance
                 if (svc == null) {
-                    warn("Control is off on the phone. Open LinkDesk on the phone and turn on “Control”.")
+                    warn("Control is off on the phone. Open LinkDesk on the phone and turn on Pro mode or “Control”.")
                     return
                 }
                 if (!svc.handle(m)) {
@@ -743,6 +811,98 @@ class HostService : Service(), Signaling.Listener {
                 }
             }
         }
+    }
+
+    private fun scheduleIdleStop() {
+        idleStop?.let { main.removeCallbacks(it) }
+        val r = Runnable { if (session?.mirrorOn != true && captureKind == "shell") stopCapture() }
+        idleStop = r
+        main.postDelayed(r, 120_000)
+    }
+
+    private fun px(m: JSONObject, kx: String = "x", ky: String = "y"): Pair<Float, Float> {
+        if (screenW == 0) readScreenSize()
+        val x = m.optDouble(kx, 0.5).let { if (it.isNaN()) 0.5 else it }.coerceIn(0.0, 1.0) * (screenW - 1)
+        val y = m.optDouble(ky, 0.5).let { if (it.isNaN()) 0.5 else it }.coerceIn(0.0, 1.0) * (screenH - 1)
+        return x.toFloat() to y.toFloat()
+    }
+
+    private fun pasteViaShell(text: String) {
+        setClipboard(text)
+        main.postDelayed({ try { ShellBridge.service?.key(KeyEvent.KEYCODE_PASTE) } catch (_: Throwable) {} }, 60)
+    }
+
+    /** Pro mode input: real touches, mouse-wheel scrolling and keys. Returns false if not handled. */
+    private fun shellInput(m: JSONObject): Boolean {
+        val svc = ShellBridge.service ?: return false
+        try {
+            when (m.optString("t")) {
+                "td" -> { val (x, y) = px(m); svc.touch(MotionEvent.ACTION_DOWN, x, y) }
+                "tm" -> { val (x, y) = px(m); svc.touch(MotionEvent.ACTION_MOVE, x, y) }
+                "tu" -> { val (x, y) = px(m); svc.touch(MotionEvent.ACTION_UP, x, y) }
+                "tap" -> {
+                    val (x, y) = px(m)
+                    svc.touch(MotionEvent.ACTION_DOWN, x, y)
+                    main.postDelayed({ try { svc.touch(MotionEvent.ACTION_UP, x, y) } catch (_: Throwable) {} }, 40)
+                }
+                "long" -> {
+                    val (x, y) = px(m)
+                    svc.touch(MotionEvent.ACTION_DOWN, x, y)
+                    main.postDelayed({ try { svc.touch(MotionEvent.ACTION_UP, x, y) } catch (_: Throwable) {} }, m.optLong("d", 700).coerceIn(550, 3000))
+                }
+                "swipe" -> {
+                    val pts = m.optJSONArray("pts") ?: return true
+                    val d = m.optLong("d", 300).coerceIn(50, 5000)
+                    sendIo.execute {
+                        try {
+                            val n = pts.length()
+                            for (i in 0 until n) {
+                                val p = pts.optJSONArray(i) ?: continue
+                                val (x, y) = px(JSONObject().put("x", p.optDouble(0)).put("y", p.optDouble(1)))
+                                svc.touch(if (i == 0) MotionEvent.ACTION_DOWN else if (i == n - 1) MotionEvent.ACTION_UP else MotionEvent.ACTION_MOVE, x, y)
+                                if (i < n - 1) Thread.sleep((d / max(1, n - 1)).coerceAtLeast(4))
+                            }
+                        } catch (_: Throwable) {}
+                    }
+                }
+                "scroll" -> {
+                    val (x, y) = px(m)
+                    svc.scroll(x, y, -m.optDouble("dx", 0.0).toFloat(), -m.optDouble("dy", 0.0).toFloat())
+                }
+                "key" -> when (m.optString("k")) {
+                    "back" -> svc.key(KeyEvent.KEYCODE_BACK)
+                    "home" -> svc.key(KeyEvent.KEYCODE_HOME)
+                    "recents" -> svc.key(KeyEvent.KEYCODE_APP_SWITCH)
+                    "notifs" -> sendIo.execute { try { svc.exec("cmd statusbar expand-notifications") } catch (_: Throwable) {} }
+                    "quick" -> sendIo.execute { try { svc.exec("cmd statusbar expand-settings") } catch (_: Throwable) {} }
+                    "lock" -> svc.key(KeyEvent.KEYCODE_SLEEP)
+                    "power" -> svc.key(KeyEvent.KEYCODE_POWER)
+                    "shot" -> svc.key(KeyEvent.KEYCODE_SYSRQ)
+                    else -> return false
+                }
+                "text" -> { val t = m.optString("s"); if (t.isNotEmpty() && !svc.text(t)) pasteViaShell(t) }
+                "bksp" -> svc.key(KeyEvent.KEYCODE_DEL)
+                "enter" -> svc.key(KeyEvent.KEYCODE_ENTER)
+                else -> return false
+            }
+            return true
+        } catch (t: Throwable) {
+            Log.w(TAG, "shell input", t)
+            return false
+        }
+    }
+
+    // ---------------------------------------------------------------- QR pairing
+
+    fun isSignalOpen() = sig?.isOpen == true
+
+    /** Called after scanning the QR code shown on a Mac / browser: tell it who we are; it then connects with the code. */
+    fun qrPair(peer: String, code: String): Boolean {
+        val sg = sig ?: return false
+        if (!sg.isOpen || !peer.startsWith(Config.PREFIX) || code.length < 8) return false
+        pairCodes[code] = System.currentTimeMillis() + 120_000
+        sg.send("ANSWER", peer, JSONObject().put("k", "scan").put("id", Prefs.deviceId(this)).put("name", deviceName(this)))
+        return true
     }
 
     private fun setClipboard(s: String) {
@@ -1035,6 +1195,8 @@ class HostService : Service(), Signaling.Listener {
     // ---------------------------------------------------------------- teardown
 
     override fun onDestroy() {
+        ShellBridge.removeListener(shellListener)
+        idleStop?.let { main.removeCallbacks(it) }
         session?.let { endSession(it, true) }
         running = false
         connectedTo = null

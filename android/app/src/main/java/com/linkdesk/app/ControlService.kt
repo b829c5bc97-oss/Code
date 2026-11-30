@@ -121,6 +121,10 @@ class ControlService : AccessibilityService() {
         "tap" -> { press(m.optDouble("x"), m.optDouble("y"), 60); true }
         "long" -> { press(m.optDouble("x"), m.optDouble("y"), m.optLong("d", 700).coerceIn(550, 3000)); true }
         "swipe" -> { swipe(m); true }
+        "td" -> { touchDown(m.optDouble("x"), m.optDouble("y")); true }
+        "tm" -> { touchMove(m.optDouble("x"), m.optDouble("y")); true }
+        "tu" -> { touchUp(m.optDouble("x"), m.optDouble("y")); true }
+        "scroll" -> { scrollBy(m.optDouble("x"), m.optDouble("y"), m.optDouble("dy", 0.0)); true }
         "key" -> key(m.optString("k"))
         "text" -> typeText(m.optString("s"))
         "bksp" -> backspace()
@@ -189,6 +193,86 @@ class ControlService : AccessibilityService() {
         return performGlobalAction(action)
     }
 
+    // ------------------------------------------------------------ live drag (finger follows the mouse)
+
+    private var stroke: GestureDescription.StrokeDescription? = null
+    private var lastX = 0f
+    private var lastY = 0f
+    private val pending = ArrayList<Pair<Float, Float>>()
+    private var upPending = false
+    private var inFlight = false
+    private var lastSeg = 0L
+
+    private fun touchDown(nx: Double, ny: Double) {
+        val (w, h) = screen()
+        val (x, y) = toPx(nx, ny, w, h)
+        pending.clear(); upPending = false
+        val p = Path().apply { moveTo(x, y); lineTo(x + 0.5f, y) }
+        val s = try { GestureDescription.StrokeDescription(p, 0, 16, true) } catch (t: Throwable) { return }
+        stroke = s
+        lastX = x + 0.5f; lastY = y
+        lastSeg = android.os.SystemClock.uptimeMillis()
+        send(s)
+    }
+
+    private fun touchMove(nx: Double, ny: Double) {
+        if (stroke == null) return
+        val (w, h) = screen()
+        pending.add(toPx(nx, ny, w, h))
+        if (!inFlight) pump()
+    }
+
+    private fun touchUp(nx: Double, ny: Double) {
+        if (stroke == null) return
+        val (w, h) = screen()
+        pending.add(toPx(nx, ny, w, h))
+        upPending = true
+        if (!inFlight) pump()
+    }
+
+    private fun pump() {
+        val s = stroke ?: return
+        if (pending.isEmpty() && !upPending) return
+        val path = Path().apply {
+            moveTo(lastX, lastY)
+            pending.forEach { lineTo(it.first, it.second) }
+        }
+        val end = pending.lastOrNull() ?: (lastX to lastY)
+        if (end.first == lastX && end.second == lastY) path.lineTo(lastX + 0.5f, lastY)
+        val now = android.os.SystemClock.uptimeMillis()
+        val dur = (now - lastSeg).coerceIn(8, 60)
+        val willContinue = !upPending
+        val next = try { s.continueStroke(path, 0, dur, willContinue) } catch (t: Throwable) { stroke = null; pending.clear(); return }
+        lastX = end.first; lastY = end.second; lastSeg = now
+        pending.clear()
+        if (!willContinue) upPending = false
+        stroke = if (willContinue) next else null
+        send(next)
+    }
+
+    private fun send(s: GestureDescription.StrokeDescription) {
+        inFlight = true
+        val ok = try {
+            dispatchGesture(GestureDescription.Builder().addStroke(s).build(), object : AccessibilityService.GestureResultCallback() {
+                override fun onCompleted(g: GestureDescription?) { inFlight = false; if (stroke != null) pump() }
+                override fun onCancelled(g: GestureDescription?) { inFlight = false; stroke = null; pending.clear() }
+            }, handler)
+        } catch (t: Throwable) { false }
+        if (!ok) { inFlight = false; stroke = null }
+    }
+
+    /** Mouse wheel without Pro mode: a quick short swipe at the pointer. */
+    private fun scrollBy(nx: Double, ny: Double, notches: Double) {
+        if (notches == 0.0 || notches.isNaN()) return
+        val k = (notches * 0.12).coerceIn(-0.45, 0.45)
+        val y2 = (ny - k).coerceIn(0.03, 0.97)
+        val (w, h) = screen()
+        val (x1, yy1) = toPx(nx, ny, w, h)
+        val (_, yy2) = toPx(nx, y2, w, h)
+        val p = Path().apply { moveTo(x1, yy1); lineTo(x1, yy2) }
+        dispatch(p, 140)
+    }
+
     // ------------------------------------------------------------ typing
 
     private fun focusedInput(): AccessibilityNodeInfo? {
@@ -200,7 +284,11 @@ class ControlService : AccessibilityService() {
 
     private fun current(node: AccessibilityNodeInfo): TextState {
         val showingHint = Build.VERSION.SDK_INT >= 26 && node.isShowingHintText
-        val cur = if (showingHint) "" else (node.text?.toString() ?: "")
+        val hint = if (Build.VERSION.SDK_INT >= 26) node.hintText?.toString() else null
+        var cur = node.text?.toString() ?: ""
+        // Many apps (WhatsApp included) report their grey placeholder ("Message") as the text
+        // of an empty box. Treat that as empty so we don't type after it or fail to delete.
+        if (showingHint || (!hint.isNullOrEmpty() && cur == hint)) cur = ""
         var st = node.textSelectionStart
         var en = node.textSelectionEnd
         if (st < 0 || en < 0 || st > cur.length || en > cur.length) { st = cur.length; en = cur.length }
