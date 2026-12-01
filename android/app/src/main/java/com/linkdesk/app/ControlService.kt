@@ -273,6 +273,92 @@ class ControlService : AccessibilityService() {
         dispatch(p, 140)
     }
 
+    // ------------------------------------------------------------ lock screen (unlock from the Mac)
+
+    fun lockScreen(): Boolean = Build.VERSION.SDK_INT >= 28 && performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN)
+
+    /** Swipes up on the lock screen so the PIN pad appears. */
+    fun swipeUp() {
+        val (w, h) = screen()
+        dispatch(Path().apply { moveTo(w / 2f, h * 0.85f); lineTo(w / 2f, h * 0.30f) }, 260)
+    }
+
+    private fun lockRoots(): List<AccessibilityNodeInfo> = allRoots().filter {
+        val p = it.packageName?.toString() ?: ""
+        p.contains("systemui") || p.contains("keyguard") || p == "android"
+    }
+
+    private fun findNode(root: AccessibilityNodeInfo, pred: (AccessibilityNodeInfo) -> Boolean): AccessibilityNodeInfo? {
+        val q = ArrayDeque<AccessibilityNodeInfo>()
+        q.add(root)
+        var seen = 0
+        while (q.isNotEmpty() && seen < 900) {
+            val n = q.removeFirst(); seen++
+            if (pred(n)) return n
+            for (i in 0 until n.childCount) n.getChild(i)?.let { q.add(it) }
+        }
+        return null
+    }
+
+    private fun digitKey(root: AccessibilityNodeInfo, ch: Char): AccessibilityNodeInfo? {
+        root.findAccessibilityNodeInfosByViewId("com.android.systemui:id/key$ch")?.firstOrNull()?.let { return it }
+        val s = ch.toString()
+        return findNode(root) { n ->
+            val t = n.text?.toString()?.trim() ?: ""
+            val d = n.contentDescription?.toString()?.trim() ?: ""
+            val looks = t == s || d == s ||
+                (t.length in 2..8 && t[0] == ch && t.drop(1).all { it.isLetter() || it.isWhitespace() }) ||
+                (d.length in 2..10 && d.startsWith(s) && d.drop(1).none { it.isDigit() })
+            looks && (n.isClickable || n.parent?.isClickable == true)
+        }
+    }
+
+    private fun confirm(field: AccessibilityNodeInfo?) {
+        if (field != null && Build.VERSION.SDK_INT >= 30) {
+            val enter = AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER
+            if (field.actionList.any { it.id == enter.id } && field.performAction(enter.id)) return
+        }
+        val labels = setOf("ok", "enter", "done", "confirm", "next", "unlock")
+        for (r in lockRoots()) {
+            r.findAccessibilityNodeInfosByViewId("com.android.systemui:id/key_enter")?.firstOrNull()?.let { if (clickable(it)) return }
+            val n = findNode(r) { x ->
+                val t = (x.text?.toString() ?: "").trim().lowercase()
+                val d = (x.contentDescription?.toString() ?: "").trim().lowercase()
+                (t in labels || d in labels) && (x.isClickable || x.parent?.isClickable == true)
+            }
+            if (n != null && clickable(n)) return
+        }
+        // Nothing to press: Samsung's "confirm PIN without tapping OK" unlocks by itself.
+    }
+
+    /**
+     * Types [pin] into the phone's PIN or password screen (it must already be showing).
+     * @return true if it found a place to type it.
+     */
+    fun enterPin(pin: String): Boolean {
+        if (pin.isEmpty()) return false
+        val roots = lockRoots()
+        for (r in roots) {
+            val field = findNode(r) { it.isEditable && (it.isPassword || it.isFocused) } ?: continue
+            field.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+            if (field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
+                    putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, pin)
+                })) { confirm(field); return true }
+        }
+        if (!pin.all { it.isDigit() }) return false
+        var typed = 0
+        for (ch in pin) {
+            val key = lockRoots().firstNotNullOfOrNull { digitKey(it, ch) } ?: break
+            if (!clickable(key)) break
+            typed++
+            try { Thread.sleep(70) } catch (_: InterruptedException) {}
+        }
+        if (typed != pin.length) return false
+        try { Thread.sleep(120) } catch (_: InterruptedException) {}
+        confirm(null)
+        return true
+    }
+
     // ------------------------------------------------------------ typing
 
     private fun focusedInput(): AccessibilityNodeInfo? {

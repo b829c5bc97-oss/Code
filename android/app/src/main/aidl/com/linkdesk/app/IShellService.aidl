@@ -14,4 +14,5 @@ interface IShellService {
     boolean text(String s) = 6;
     String exec(String cmd) = 7;
     int uid() = 8;
+    boolean panel(boolean on) = 9;
 }

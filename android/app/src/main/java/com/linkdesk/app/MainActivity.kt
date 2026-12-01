@@ -285,6 +285,11 @@ class MainActivity : Activity() {
             else -> "Connect"
         }
         if (proOn) done++
+        if (Build.MANUFACTURER.equals("samsung", true) && !Prefs.flag(this, "samsungTips") &&
+            getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)) {
+            Prefs.setFlag(this, "samsungTips")
+            samsungTips()
+        }
         val total = rows.size + 1
         setupTitle.text = if (done == total) "All set ✓" else "Set up access  ($done of $total)"
 
@@ -338,10 +343,12 @@ class MainActivity : Activity() {
                     .setTitle("Pro mode")
                     .setMessage(
                         "Pro mode uses Shizuku, a free and widely used app that gives LinkDesk “developer” rights — the same way the popular scrcpy tool works.\n\n" +
-                            "With it: no “share screen” prompts (even after the phone locks), a sharper picture, smooth scrolling and reliable typing.\n\n" +
-                            "Step 1: install Shizuku from the Play Store."
+                            "With it: no “share screen” prompts (even after the phone locks), a sharper picture, smooth scrolling, reliable typing, " +
+                            "unlocking with your PIN from the Mac, and LinkDesk switches on all its permissions by itself.\n\n" +
+                            "Step 1: download Shizuku. Use the version that starts by itself after a restart (free, open source, by thedjchi) — " +
+                            "tap Download, then open the .apk file from the page."
                     )
-                    .setPositiveButton("Open Play Store") { _, _ -> openStore() }
+                    .setPositiveButton("Download") { _, _ -> openStore() }
                     .setNegativeButton("Later", null).show()
             }
             ShellBridge.State.NOT_RUNNING -> showShizukuSteps()
@@ -350,22 +357,23 @@ class MainActivity : Activity() {
         }
     }
 
+    /** The start-on-boot version of Shizuku (thedjchi's fork): same app, but it restarts itself after a phone restart. */
     private fun openStore() {
-        try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=" + ShellBridge.SHIZUKU_PKG))) }
-        catch (_: Exception) { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://play.google.com/store/apps/details?id=" + ShellBridge.SHIZUKU_PKG))) }
+        try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/thedjchi/Shizuku/releases/latest"))) }
+        catch (_: Exception) { toast("Open github.com/thedjchi/Shizuku in your browser") }
     }
 
     private fun showShizukuSteps() {
         AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
-            .setTitle("Start Shizuku (once per restart)")
+            .setTitle("Start Shizuku (one time)")
             .setMessage(
-                "First time only:\n" +
-                    "1. Settings → About phone → Software information → tap “Build number” 7 times (turns on Developer options).\n" +
-                    "2. Connect the phone to any Wi-Fi.\n\n" +
-                    "Then:\n" +
-                    "3. Open Shizuku → “Start via Wireless debugging” → follow its steps (the first time it asks you to pair with a code from Settings → Developer options → Wireless debugging).\n" +
-                    "4. Come back here and tap “Allow”.\n\n" +
-                    "After the phone restarts, just open Shizuku and tap Start again.\n\n" +
+                "1. Settings → About phone → Software information → tap “Build number” 7 times (turns on Developer options).\n" +
+                    "2. Connect the phone to Wi-Fi.\n" +
+                    "3. Open Shizuku → “Start via Wireless debugging” → Pairing, and follow its steps (it asks for a code from Settings → Developer options → Wireless debugging → Pair device with pairing code).\n" +
+                    "4. Tap Start in Shizuku.\n" +
+                    "5. In Shizuku → Settings, turn on “Start on boot” and “Watchdog”.\n" +
+                    "6. Come back here and tap “Allow”.\n\n" +
+                    "That's it — after a phone restart Shizuku starts again by itself once the phone is on Wi-Fi, and LinkDesk reconnects to it.\n\n" +
                     "If Wireless debugging won't turn on: Settings → Security and privacy → Auto Blocker → off."
             )
             .setPositiveButton("Open Shizuku") { _, _ ->
@@ -445,12 +453,31 @@ class MainActivity : Activity() {
     }
 
     private fun askBattery() {
+        if (getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)) { samsungTips(); return }
         try {
             @Suppress("BatteryLife")
             startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
         } catch (_: Exception) {
             try { startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) } catch (_: Exception) {}
         }
+    }
+
+    /** Samsung closes background apps and restarts phones at night unless told not to. */
+    private fun samsungTips() {
+        AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+            .setTitle("Keep LinkDesk running")
+            .setMessage(
+                "On Samsung phones also do these two, so LinkDesk is never closed while you're away:\n\n" +
+                    "1. Settings → Battery → Background usage limits → Never sleeping apps → + → LinkDesk.\n" +
+                    "2. Settings → Device care → ⋮ → Automation → turn off “Auto restart at set times”.\n\n" +
+                    "If the phone does restart, LinkDesk starts at the lock screen and your Mac can unlock it with your PIN."
+            )
+            .setPositiveButton("Open battery settings") { _, _ ->
+                try { startActivity(Intent(Intent.ACTION_POWER_USAGE_SUMMARY)) } catch (_: Exception) {
+                    try { startActivity(Intent(Settings.ACTION_SETTINGS)) } catch (_: Exception) {}
+                }
+            }
+            .setNegativeButton("Done", null).show()
     }
 
     private fun changePin() {

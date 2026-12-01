@@ -46,7 +46,7 @@ object ShellBridge {
     fun removeListener(l: () -> Unit) { listeners.remove(l) }
     private fun notifyAll() = main.post { listeners.forEach { try { it() } catch (_: Throwable) {} } }
 
-    fun installed(ctx: Context): Boolean =
+    fun installed(ctx: Context): Boolean = running() ||
         try { ctx.packageManager.getPackageInfo(SHIZUKU_PKG, 0); true } catch (_: Exception) { false }
 
     fun running(): Boolean = try { Shizuku.pingBinder() } catch (_: Throwable) { false }

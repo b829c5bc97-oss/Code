@@ -1,7 +1,9 @@
 package com.linkdesk.app
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.os.Build
+import android.os.UserManager
 import android.provider.Settings
 import android.view.View
 import android.view.WindowInsets
@@ -25,7 +27,29 @@ object Config {
 
 object Prefs {
     private val rnd = SecureRandom()
-    private fun sp(c: Context) = c.getSharedPreferences("linkdesk", Context.MODE_PRIVATE)
+    @Volatile private var moved = false
+
+    /**
+     * Settings live in "device protected" storage so LinkDesk can run (and a paired Mac can
+     * reach the phone to unlock it) even right after a restart, before the first unlock.
+     */
+    private fun sp(c: Context): SharedPreferences {
+        val de = c.applicationContext.createDeviceProtectedStorageContext()
+        if (!moved) {
+            val um = c.getSystemService(UserManager::class.java)
+            if (um == null || um.isUserUnlocked) {
+                try {
+                    val dp = de.getSharedPreferences("linkdesk", Context.MODE_PRIVATE)
+                    if (!dp.getBoolean("_de", false)) {
+                        de.moveSharedPreferencesFrom(c.applicationContext, "linkdesk")
+                        de.getSharedPreferences("linkdesk", Context.MODE_PRIVATE).edit().putBoolean("_de", true).apply()
+                    }
+                } catch (_: Exception) {}
+                moved = true
+            }
+        }
+        return de.getSharedPreferences("linkdesk", Context.MODE_PRIVATE)
+    }
 
     fun deviceId(c: Context): String =
         sp(c).getString("id", null) ?: (100_000_000 + rnd.nextInt(900_000_000)).toString()
@@ -74,6 +98,9 @@ object Prefs {
         }
         return arr
     }
+
+    fun flag(c: Context, k: String) = sp(c).getBoolean("f_$k", false)
+    fun setFlag(c: Context, k: String) = sp(c).edit().putBoolean("f_$k", true).apply()
 
     fun firstRunDone(c: Context) = sp(c).getBoolean("firstRun", false)
     fun setFirstRunDone(c: Context) = sp(c).edit().putBoolean("firstRun", true).apply()

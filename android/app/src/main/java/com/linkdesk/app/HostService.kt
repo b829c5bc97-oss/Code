@@ -2,6 +2,9 @@ package com.linkdesk.app
 
 import android.Manifest
 import android.app.DownloadManager
+import android.app.KeyguardManager
+import android.content.BroadcastReceiver
+import android.content.IntentFilter
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -25,6 +28,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import android.os.UserManager
 import android.provider.ContactsContract
 import android.provider.MediaStore
 import android.provider.OpenableColumns
@@ -131,6 +135,22 @@ class HostService : Service(), Signaling.Listener {
     private var callState = "idle"
     private var telephonyCallback: Any? = null
     private var phoneListener: PhoneStateListener? = null
+    // lock screen / unlock from the Mac
+    private val unlockIo = Executors.newSingleThreadExecutor()
+    private var lockReceiver: BroadcastReceiver? = null
+    private var lastLock = ""
+    private val unlockFails = ArrayDeque<Long>()
+    @Volatile private var unlocking = false
+    private var remoteUnlocked = false   // unlocked from the Mac → lock again when the Mac lets go
+    private var mirrorWake: PowerManager.WakeLock? = null
+    private var panelOff = false         // phone's own screen kept dark while the Mac uses it
+    private var shellSetupDone = false
+    private val lockPoll = object : Runnable {
+        override fun run() {
+            if (session?.connected == true) sendLock()
+            main.postDelayed(this, 2000)
+        }
+    }
 
     private inner class Session(val peer: String, var name: String, val did: String?, var paired: Boolean) {
         var pc: PeerConnection? = null
@@ -159,11 +179,24 @@ class HostService : Service(), Signaling.Listener {
         ShellBridge.init(this)
         ShellBridge.addListener(shellListener)
         ShellBridge.tryBind()
+        registerLockWatch()
+        main.postDelayed(lockPoll, 2000)
+        Keeper.scheduleWatchdog(this)
+        Keeper.ensureAccessibility(this)
     }
 
     /** Pro mode became available (or went away). */
     private fun onShellChanged() {
         val s = session
+        val svc = ShellBridge.service
+        if (svc != null && !shellSetupDone) {
+            shellSetupDone = true
+            sendIo.execute {
+                val n = try { Keeper.shellSetup(this, svc) } catch (_: Throwable) { 0 }
+                Log.i(TAG, "pro mode setup: $n steps ok")
+                main.post { sendInfo(); onStatus?.invoke() }
+            }
+        }
         if (ShellBridge.service != null) {
             if (s != null && s.mirrorOn && (track == null || askedAt > 0) && captureKind != "projection") {
                 if (startShellCapture()) { askedAt = 0; attachTrack(s); sendMirror(s, "on") }
@@ -405,6 +438,7 @@ class HostService : Service(), Signaling.Listener {
 
     /** Opens Android's "share your screen?" prompt; for a paired Mac LinkDesk can press Start itself. */
     private fun requestCapture(s: Session) {
+        if (!userUnlocked()) { sendMirror(s, "boot"); return }
         if (ShellBridge.service != null && startShellCapture()) { attachTrack(s); sendMirror(s, "on"); return }
         val now = System.currentTimeMillis()
         if (now - askedAt < 25_000) { sendMirror(s, "asking"); return }
@@ -533,7 +567,8 @@ class HostService : Service(), Signaling.Listener {
                 if (ctl.state() == DataChannel.State.OPEN) main.post {
                     if (session !== s) return@post
                     sendInfo()
-                    if (ControlService.instance == null) warn("Control is off on the phone. Open LinkDesk on the phone and turn on “Control”.", force = true)
+                    sendLock(true)
+                    if (ControlService.instance == null && ShellBridge.service == null) warn("Control is off on the phone. Open LinkDesk on the phone and turn on Pro mode or “Control”.", force = true)
                 }
             }
             override fun onMessage(buffer: DataChannel.Buffer) {
@@ -690,6 +725,9 @@ class HostService : Service(), Signaling.Listener {
         io.execute { closeFile(s, false) }
         try { pc?.dispose() } catch (_: Throwable) {}
         releaseWake()
+        holdAwake(false)
+        if (panelOff) setDark(false, quiet = true)
+        if (remoteUnlocked) lockPhone()   // the Mac went away: don't leave the phone unlocked
         if (running) setStatus(if (sig?.isOpen == true) "Ready — your Mac can connect" else "Reconnecting to LinkDesk server…")
     }
 
@@ -716,8 +754,201 @@ class HostService : Service(), Signaling.Listener {
             .put("input2", true)
             .put("scroll", ShellBridge.service != null)
             .put("pro", ShellBridge.service != null)
+            .put("unlock", ShellBridge.service != null || ControlService.instance != null)
+            .put("dark", panelOff)
+        val ls = lockState()
+        ls.keys().forEach { k -> if (k != "t") j.put(k, ls.opt(k)) }
         if (bat in 0..100) j.put("bat", bat)
         sendCtl(j)
+    }
+
+    // ---------------------------------------------------------------- lock screen & unlock from the Mac
+
+    private fun userUnlocked() = try { getSystemService(UserManager::class.java).isUserUnlocked } catch (_: Throwable) { true }
+
+    private fun lockState(): JSONObject {
+        val km = getSystemService(KeyguardManager::class.java)
+        val pm = getSystemService(PowerManager::class.java)
+        return JSONObject().put("t", "lock")
+            .put("locked", km?.isKeyguardLocked == true)
+            .put("secure", km?.isDeviceSecure == true)
+            .put("screenOn", pm?.isInteractive == true)
+            .put("boot", !userUnlocked())
+    }
+
+    private fun sendLock(force: Boolean = false) {
+        val j = lockState()
+        // While the Mac is watching: keep the phone awake, but let a locked phone go dark normally.
+        if (session?.mirrorOn == true) holdAwake(!j.optBoolean("locked") || unlocking)
+        val k = j.toString()
+        if (!force && k == lastLock) return
+        lastLock = k
+        sendCtl(j)
+    }
+
+    private fun registerLockWatch() {
+        val r = object : BroadcastReceiver() {
+            override fun onReceive(c: Context, i: Intent) {
+                when (i.action) {
+                    Intent.ACTION_SCREEN_ON -> if (panelOff) { panelOff = false; sendCtl(JSONObject().put("t", "dark").put("on", false)) }
+                    Intent.ACTION_USER_PRESENT, Intent.ACTION_USER_UNLOCKED -> main.postDelayed({
+                        val s = session
+                        if (s != null && s.mirrorOn && track == null && askedAt == 0L) requestCapture(s)
+                        if (i.action == Intent.ACTION_USER_UNLOCKED) { ShellBridge.tryBind(); sendInfo() }
+                    }, 600)
+                }
+                main.postDelayed({ sendLock() }, 250)
+            }
+        }
+        val f = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_ON); addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_USER_PRESENT); addAction(Intent.ACTION_USER_UNLOCKED)
+        }
+        try {
+            if (Build.VERSION.SDK_INT >= 33) registerReceiver(r, f, Context.RECEIVER_NOT_EXPORTED) else registerReceiver(r, f)
+            lockReceiver = r
+        } catch (t: Throwable) { Log.w(TAG, "lock watch", t) }
+    }
+
+    /** Turns the phone's screen on (Pro mode: a real wake key; otherwise a tiny invisible screen + wake lock). */
+    private fun wakeScreen() {
+        if (getSystemService(PowerManager::class.java).isInteractive) return
+        ShellBridge.service?.let { try { if (it.key(KeyEvent.KEYCODE_WAKEUP)) return } catch (_: Throwable) {} }
+        try {
+            startActivity(Intent(this, WakeActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION))
+        } catch (_: Throwable) {}
+        acquireWake()
+    }
+
+    /** Keeps the phone awake while the Mac is looking at it, so it doesn't time out and lock mid-use. */
+    @Suppress("DEPRECATION")
+    private fun holdAwake(on: Boolean) {
+        if (on) {
+            if (mirrorWake?.isHeld == true) return
+            mirrorWake = getSystemService(PowerManager::class.java)
+                .newWakeLock(PowerManager.SCREEN_BRIGHT_WAKE_LOCK, "LinkDesk:mirror").apply {
+                    setReferenceCounted(false)
+                    acquire(4 * 60 * 60_000L)
+                }
+        } else {
+            try { if (mirrorWake?.isHeld == true) mirrorWake?.release() } catch (_: Throwable) {}
+            mirrorWake = null
+        }
+    }
+
+    private fun lockPhone() {
+        remoteUnlocked = false
+        ShellBridge.service?.let { try { if (it.key(KeyEvent.KEYCODE_SLEEP)) return } catch (_: Throwable) {} }
+        ControlService.instance?.lockScreen()
+    }
+
+    /** Keeps the phone's own screen dark while the mirror keeps working (Pro mode). */
+    private fun setDark(on: Boolean, quiet: Boolean = false) {
+        val svc = ShellBridge.service
+        if (svc == null) {
+            panelOff = false
+            if (!quiet) {
+                sendCtl(JSONObject().put("t", "dark").put("on", false))
+                if (on) warn("Keeping the phone screen dark needs Pro mode.", force = true)
+            }
+            return
+        }
+        sendIo.execute {
+            val ok = try { svc.panel(!on) } catch (_: Throwable) { false }
+            main.post {
+                panelOff = on && ok
+                if (!quiet) {
+                    sendCtl(JSONObject().put("t", "dark").put("on", panelOff))
+                    if (on && !ok) warn("This phone doesn't allow its screen to go dark while mirroring.", force = true)
+                }
+            }
+        }
+    }
+
+    private fun unlockResult(ok: Boolean, why: String?) {
+        val j = JSONObject().put("t", "unlock-result").put("ok", ok)
+        if (why != null) j.put("why", why)
+        sendCtl(j)
+        sendLock(true)
+    }
+
+    private fun waitUnlocked(km: KeyguardManager, ms: Long): Boolean {
+        val end = System.currentTimeMillis() + ms
+        while (System.currentTimeMillis() < end) {
+            if (!km.isKeyguardLocked) return true
+            Thread.sleep(150)
+        }
+        return !km.isKeyguardLocked
+    }
+
+    /**
+     * Unlocks the phone with the PIN / password typed on the Mac. The PIN is never stored on the
+     * phone. At most 3 wrong tries per 30 minutes, so the phone's own wrong-PIN limits are never hit.
+     */
+    private fun unlockPhone(rawPin: String) {
+        val pin = rawPin.take(64)
+        if (pin.any { it.code < 32 }) { unlockResult(false, "bad"); return }
+        val now = System.currentTimeMillis()
+        while (unlockFails.isNotEmpty() && now - unlockFails.first() > 30 * 60_000) unlockFails.removeFirst()
+        if (unlockFails.size >= 3) { unlockResult(false, "too-many"); return }
+        if (unlocking) return
+        val km = getSystemService(KeyguardManager::class.java) ?: run { unlockResult(false, "no-control"); return }
+        if (!km.isKeyguardLocked) { wakeScreen(); unlockResult(true, null); return }
+        if (ShellBridge.service == null && ControlService.instance == null) { unlockResult(false, "no-control"); return }
+        if (km.isDeviceSecure && pin.isEmpty()) { unlockResult(false, "need-pin"); return }
+        unlocking = true
+        unlockIo.execute {
+            var ok = false
+            var typed = false
+            try {
+                main.post { wakeScreen() }
+                Thread.sleep(550)
+                val shell = ShellBridge.service
+                if (shell != null) {
+                    try {
+                        shell.exec("wm dismiss-keyguard")
+                        Thread.sleep(750)
+                        if (km.isKeyguardLocked && pin.isNotEmpty() && shell.text(pin)) {
+                            typed = true
+                            Thread.sleep(150)
+                            shell.key(KeyEvent.KEYCODE_ENTER)
+                        }
+                    } catch (_: Throwable) {}
+                    ok = waitUnlocked(km, if (pin.isEmpty()) 1500 else 2500)
+                }
+                if (!ok && !typed && ControlService.instance != null) {
+                    main.post {
+                        try {
+                            startActivity(Intent(this, WakeActivity::class.java).putExtra("dismiss", true)
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION))
+                        } catch (_: Throwable) {}
+                    }
+                    Thread.sleep(900)
+                    if (km.isKeyguardLocked && pin.isNotEmpty()) {
+                        for (attempt in 0 until 3) {
+                            typed = ControlService.instance?.enterPin(pin) ?: false
+                            if (typed) break
+                            ControlService.instance?.swipeUp()
+                            Thread.sleep(900)
+                        }
+                    }
+                    ok = waitUnlocked(km, 3000)
+                }
+            } catch (_: Throwable) {}
+            main.post {
+                unlocking = false
+                when {
+                    ok -> {
+                        unlockFails.clear()
+                        remoteUnlocked = true
+                        unlockResult(true, null)
+                        session?.let { if (it.mirrorOn && track == null) requestCapture(it) }
+                    }
+                    typed -> { unlockFails.addLast(System.currentTimeMillis()); unlockResult(false, "wrong") }
+                    else -> unlockResult(false, "no-pad")
+                }
+            }
+        }
     }
 
     private fun warn(text: String, force: Boolean = false) {
@@ -736,13 +967,23 @@ class HostService : Service(), Signaling.Listener {
                 s.mirrorOn = m.optBoolean("on")
                 if (s.mirrorOn) {
                     idleStop?.let { main.removeCallbacks(it) }
+                    sendLock(true)
+                    if (!userUnlocked()) { sendMirror(s, "boot"); return }   // restarted: unlock first
+                    holdAwake(true)
+                    wakeScreen()
                     if (track != null) { attachTrack(s); sendMirror(s, "on") } else requestCapture(s)
                 } else {
                     detachTrack(s)
                     sendMirror(s, "off")
                     if (captureKind == "shell") scheduleIdleStop()
+                    holdAwake(false)
+                    if (panelOff) setDark(false, quiet = true)
+                    if (m.optBoolean("lock") && remoteUnlocked) main.postDelayed({ lockPhone() }, 300)
                 }
             }
+            "unlock" -> unlockPhone(m.optString("pin"))
+            "wake" -> wakeScreen()
+            "dark" -> setDark(m.optBoolean("on"))
             "quality" -> {
                 s.dataSaver = m.optBoolean("save")
                 limitBitrate(s)
@@ -1117,6 +1358,7 @@ class HostService : Service(), Signaling.Listener {
 
     private fun openFile(s: Session, id: String, rawName: String, mime: String) {
         closeFile(s, false)
+        if (!userUnlocked()) { fileReply(s, id, false, null); return }
         val name = rawName.replace(Regex("[\\\\/:*?\"<>|\\x00-\\x1f]"), "_").take(150).ifBlank { "file" }
         try {
             if (Build.VERSION.SDK_INT >= 29) {
@@ -1197,6 +1439,9 @@ class HostService : Service(), Signaling.Listener {
     override fun onDestroy() {
         ShellBridge.removeListener(shellListener)
         idleStop?.let { main.removeCallbacks(it) }
+        main.removeCallbacks(lockPoll)
+        lockReceiver?.let { try { unregisterReceiver(it) } catch (_: Throwable) {} }
+        lockReceiver = null
         session?.let { endSession(it, true) }
         running = false
         connectedTo = null
@@ -1210,6 +1455,7 @@ class HostService : Service(), Signaling.Listener {
         releaseWake()
         io.shutdown()
         sendIo.shutdown()
+        unlockIo.shutdown()
         status = "Off"
         instance = null
         onStatus?.invoke()

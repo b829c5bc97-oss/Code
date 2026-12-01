@@ -47,6 +47,7 @@ class ShellService() : IShellService.Stub() {
     }
 
     override fun destroy() {
+        try { panel(true) } catch (_: Throwable) {}
         stopMirror()
         System.exit(0)
     }
@@ -159,6 +160,64 @@ class ShellService() : IShellService.Stub() {
         val events = kcm.getEvents(s.toCharArray()) ?: return false
         for (e in events) if (!inject(e)) return false
         return true
+    }
+
+    // ------------------------------------------------------------------ phone's own screen
+
+    /**
+     * Turns the phone's own panel off (on = false) while the mirror keeps working, like
+     * scrcpy's "turn screen off". Pressing the phone's power button turns it back on.
+     */
+    override fun panel(on: Boolean): Boolean {
+        val mode = if (on) 2 else 0 // SurfaceControl.POWER_MODE_NORMAL / POWER_MODE_OFF
+        return try {
+            val sc = Class.forName("android.view.SurfaceControl")
+            val set = sc.getMethod("setDisplayPowerMode", IBinder::class.java, Int::class.javaPrimitiveType)
+            val tokens = displayTokens()
+            tokens.forEach { set.invoke(null, it, mode) }
+            tokens.isNotEmpty()
+        } catch (t: Throwable) {
+            Log.w(TAG, "shell: panel power failed", t)
+            false
+        }
+    }
+
+    private var displayControl: Class<*>? = null
+
+    private fun displayTokens(): List<IBinder> {
+        val sc = Class.forName("android.view.SurfaceControl")
+        if (android.os.Build.VERSION.SDK_INT >= 34) {
+            try {
+                val dc = loadDisplayControl()
+                val ids = dc.getMethod("getPhysicalDisplayIds").invoke(null) as LongArray
+                val get = dc.getMethod("getPhysicalDisplayToken", Long::class.javaPrimitiveType)
+                return ids.mapNotNull { get.invoke(null, it) as? IBinder }
+            } catch (t: Throwable) { Log.w(TAG, "shell: DisplayControl", t) }
+        }
+        try {
+            val ids = sc.getMethod("getPhysicalDisplayIds").invoke(null) as LongArray
+            val get = sc.getMethod("getPhysicalDisplayToken", Long::class.javaPrimitiveType)
+            return ids.mapNotNull { get.invoke(null, it) as? IBinder }
+        } catch (_: Throwable) {}
+        try { return listOfNotNull(sc.getMethod("getInternalDisplayToken").invoke(null) as? IBinder) } catch (_: Throwable) {}
+        return try { listOfNotNull(sc.getMethod("getBuiltInDisplay", Int::class.javaPrimitiveType).invoke(null, 0) as? IBinder) } catch (_: Throwable) { emptyList() }
+    }
+
+    /** Android 14+ keeps the display token API in services.jar (same approach as scrcpy). */
+    private fun loadDisplayControl(): Class<*> {
+        displayControl?.let { return it }
+        val clf = Class.forName("com.android.internal.os.ClassLoaderFactory")
+        val create = clf.getDeclaredMethod(
+            "createClassLoader", ClassLoader::class.java, String::class.java, String::class.java,
+            ClassLoader::class.java, Int::class.javaPrimitiveType, Boolean::class.javaPrimitiveType, String::class.java
+        )
+        val loader = create.invoke(null, "/system/framework/services.jar", null, null, ClassLoader.getSystemClassLoader(), 0, true, null) as ClassLoader
+        val dc = loader.loadClass("com.android.server.display.DisplayControl")
+        val load = Runtime::class.java.getDeclaredMethod("loadLibrary0", Class::class.java, String::class.java)
+        load.isAccessible = true
+        load.invoke(Runtime.getRuntime(), dc, "android_servers")
+        displayControl = dc
+        return dc
     }
 
     override fun exec(cmd: String): String = try {
