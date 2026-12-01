@@ -23,7 +23,7 @@ class FakeDC {
     if (this.readyState !== 'open') throw new Error('dc not open');
     let data = d;
     if (typeof d !== 'string') data = d.byteLength !== undefined && d.buffer ? d.buffer.slice(d.byteOffset || 0, (d.byteOffset || 0) + d.byteLength) : d;
-    const p = this.peer; setTimeout(() => p.onmessage && p.onmessage({ data }), 0);
+    const p = this.peer; setTimeout(() => { try { p.onmessage && p.onmessage({ data }); } catch (e) { /* closed test window */ } }, 0);
   }
   close() { this.readyState = 'closed'; }
   addEventListener(t, f) { (this.l[t] = this.l[t] || []).push(f); }
@@ -55,7 +55,9 @@ function makePC(side) {
 
 // ---------------- fake phone (mirrors HostService protocol)
 const PHONE_ID = '555666777', PIN = '135790';
-const phone = { keys: new Map(), got: [], ws: null, pc: null, ctl: null, file: null, peer: null, lastAuthMode: '', qrCodes: new Set(), lastQr: false, lastAnswer: '' };
+const phone = { keys: new Map(), got: [], ws: null, pc: null, ctl: null, file: null, peer: null, lastAuthMode: '', qrCodes: new Set(), lastQr: false, lastAnswer: '',
+  lockPin: '2468', lk: { locked: false, secure: true, screenOn: true, boot: false }, dark: false };
+const phoneLock = () => phoneCtl({ t: 'lock', ...phone.lk });
 const SIG_CAND = { candidate: 'candidate:1 1 udp 2122260223 10.0.0.1 5000 typ host', sdpMid: '0', sdpMLineIndex: 0 };
 const wrap = (type, dst, payload) => ({ type: 'CANDIDATE', dst, payload: { type: 'data', connectionId: 'dc_linkdesk', candidate: SIG_CAND, ld: { t: type, p: payload } } });
 function phoneSend(dst, payload) { phone.ws.send(JSON.stringify(wrap('ANSWER', dst, payload))); }
@@ -98,7 +100,7 @@ function startPhone() {
 }
 function onCtl(m) {
   if (m.t === 'sub') {
-    phoneCtl({ t: 'info', os: 'android', name: 'Galaxy Test', w: 1080, h: 2340, bat: 81, notifAccess: true, input2: true, scroll: true, pro: true });
+    phoneCtl({ t: 'info', os: 'android', name: 'Galaxy Test', w: 1080, h: 2340, bat: 81, notifAccess: true, input2: true, scroll: true, pro: true, unlock: true, dark: phone.dark, ...phone.lk });
     phoneCtl({ t: 'notif-snapshot', items: [
       { t: 'notif', key: 'k1', pkg: 'com.whatsapp', app: 'WhatsApp', icon: '', title: 'Mom', text: 'Dinner at 8?', time: Date.now() - 60000, call: false, reply: true, actions: [{ i: 0, title: 'Reply', reply: true }, { i: 1, title: 'Mark as read', reply: false }] },
       { t: 'notif', key: 'k2', pkg: 'com.google.android.gm', app: 'Gmail', icon: '', title: 'Invoice', text: 'Your invoice is ready', time: Date.now() - 120000, call: false, reply: false, actions: [] }] });
@@ -106,6 +108,12 @@ function onCtl(m) {
   else if (m.t === 'pair-req') { const key = crypto.randomBytes(32).toString('hex'); phone.keys.set(m.did, key); phoneCtl({ t: 'paired', key, id: PHONE_ID, name: 'Galaxy Test' }); }
   else if (m.t === 'contacts') phoneCtl({ t: 'contacts', q: m.q, items: [{ name: 'Rahul Sharma', number: '+91 98100 11111' }, { name: 'Riya', number: '98111 22222' }] });
   else if (m.t === 'unpair') phone.keys.delete(phone.did);
+  else if (m.t === 'unlock') {
+    if (!phone.lk.secure || m.pin === phone.lockPin) { phone.lk.locked = false; phone.lk.boot = false; phoneLock(); phoneCtl({ t: 'unlock-result', ok: true }); }
+    else phoneCtl({ t: 'unlock-result', ok: false, why: 'wrong' });
+  }
+  else if (m.t === 'dark') { phone.dark = !!m.on; phoneCtl({ t: 'dark', on: phone.dark }); }
+  else if (m.t === 'key' && m.k === 'lock') { phone.lk.locked = true; phoneLock(); }
 }
 
 function makePhoneWindow(settings) {
@@ -125,6 +133,8 @@ function makePhoneWindow(settings) {
           if (ch === 'pair:save') { settings.phone = d; return true; }
           if (ch === 'pair:forget') { settings.phone = null; return true; }
           if (ch === 'lock:get') return { locked: false };
+          if (ch === 'ppin:get') return settings.ppin || null;
+          if (ch === 'ppin:set') { settings.ppin = d || null; return true; }
           if (ch === 'lock:unlock') { setTimeout(() => listeners['lock:state'] && listeners['lock:state']({ locked: false }), 5); return true; }
         },
         on: (ch, cb) => { listeners[ch] = cb; }
@@ -140,12 +150,14 @@ function makePhoneWindow(settings) {
   return W;
 }
 
+let plockShown = () => false;
 (async () => {
   await sleep(300);
   await startPhone();
   const P = makePhoneWindow({ phone: null, did: '424242424', macName: 'Test MacBook', clipSync: true, notifs: true });
   const $ = id => P.doc.getElementById(id);
   const sent = t => phone.got.filter(m => m.t === t);
+  plockShown = () => !$('plockLayer').classList.contains('hidden');
   check('unpaired window shows pairing screen', await waitFor(() => !$('pairLayer').classList.contains('hidden')));
   P.listeners['phone:visible'](true);
 
@@ -259,11 +271,57 @@ function makePhoneWindow(settings) {
   $('v').dispatchEvent(new P.win.WheelEvent('wheel', { bubbles: true, cancelable: true, clientX: 150, clientY: 300, deltaY: 60 }));
   check('mouse wheel → smooth scroll on phone', await waitFor(() => since(i0, 'scroll').length >= 1) && since(i0, 'scroll').reduce((a, m) => a + m.dy, 0) === 1.2 && since(i0, 'swipe').length === 0, JSON.stringify(since(i0, 'scroll')));
 
+
+  // ---- the phone's own lock screen: unlock it with its PIN typed on the Mac
+  const ul = () => sent('unlock');
+  phone.lk.locked = true; phoneLock();
+  check('locked phone shows the unlock box', await waitFor(() => !$('plockLayer').classList.contains('hidden') && $('plTitle').textContent === 'Your phone is locked'));
+  check('“Remember on this Mac” offered in the Mac app', !$('plRememberRow').classList.contains('hidden'));
+  check('no saved PIN → nothing typed by itself', ul().length === 0);
+  $('plPin').value = '1111'; $('plForm').dispatchEvent(new P.win.Event('submit', { cancelable: true }));
+  check('wrong PIN → clear message, still locked', await waitFor(() => /didn’t unlock/.test($('plErr').textContent)) && !$('plockLayer').classList.contains('hidden'));
+  check('wrong PIN not saved', !P.settings.ppin);
+  $('plPin').value = '2468'; $('plRemember').checked = true; $('plForm').dispatchEvent(new P.win.Event('submit', { cancelable: true }));
+  check('right PIN unlocks the phone', await waitFor(() => $('plockLayer').classList.contains('hidden') && !phone.lk.locked));
+  check('PIN typed on the Mac reached the phone', ul().some(m => m.pin === '2468'));
+  check('PIN remembered (only after it worked)', P.settings.ppin === '2468');
+  check('PIN box cleared', $('plPin').value === '');
+  let n0 = ul().length;
+  phone.lk.locked = true; phoneLock();
+  check('next time it unlocks by itself with the saved PIN', await waitFor(() => !phone.lk.locked && ul().length === n0 + 1) && $('plockLayer').classList.contains('hidden'));
+  phone.lockPin = '9999'; phone.lk.locked = true; phoneLock();
+  check('saved PIN stops working → forgotten and asks again', await waitFor(() => !P.settings.ppin && /saved PIN didn’t work/.test($('plErr').textContent)) && !$('plockLayer').classList.contains('hidden'));
+  n0 = ul().length; await sleep(400);
+  check('never retries a wrong PIN by itself', ul().length === n0);
+  $('plPin').value = '9999'; $('plRemember').checked = false; $('plForm').dispatchEvent(new P.win.Event('submit', { cancelable: true }));
+  check('unlocks with the new PIN', await waitFor(() => !phone.lk.locked && $('plockLayer').classList.contains('hidden')));
+  check('unticked → PIN not saved', !P.settings.ppin);
+  phone.lk = { locked: true, secure: true, screenOn: true, boot: true }; phoneLock();
+  check('after a restart it says so and asks for the PIN', await waitFor(() => !$('plockLayer').classList.contains('hidden') && $('plTitle').textContent === 'Your phone restarted'));
+  $('plSkip').click();
+  check('“Just show the lock screen” hides the box', $('plockLayer').classList.contains('hidden'));
+  $('plPin').value = '9999'; phone.lk.boot = false; phone.lk.locked = false; phoneLock();
+  await waitFor(() => !plockShown());
+  phone.lk = { locked: true, secure: false, screenOn: true, boot: false }; n0 = ul().length; phoneLock();
+  check('swipe-only lock opens by itself (no PIN)', await waitFor(() => ul().length === n0 + 1 && ul()[n0].pin === '' && !phone.lk.locked));
+  phone.lk.secure = true;
+  // lock button + dark screen
+  P.doc.getElementById('bPLock').click();
+  check('lock button locks the phone', await waitFor(() => sent('key').some(m => m.k === 'lock')) && await waitFor(() => !$('plockLayer').classList.contains('hidden')));
+  $('plPin').value = '9999'; $('plForm').dispatchEvent(new P.win.Event('submit', { cancelable: true }));
+  await waitFor(() => !phone.lk.locked);
+  check('dark-screen button shown in Pro mode', !$('bDark').classList.contains('hidden'));
+  $('bDark').click();
+  check('dark-screen button reaches phone', await waitFor(() => sent('dark').some(m => m.on === true) && $('bDark').classList.contains('on')));
+  $('bDark').click();
+  await waitFor(() => !$('bDark').classList.contains('on'));
+
   // ---- Touch ID lock
   i0 = mark();
   P.listeners['lock:state']({ locked: true });
   check('lock covers the phone', !$('lockLayer').classList.contains('hidden'));
   check('lock turns the phone screen off', await waitFor(() => since(i0, 'mirror').some(m => m.on === false)));
+  check('locking LinkDesk also locks the phone', since(i0, 'mirror').some(m => m.on === false && m.lock === true));
   i0 = mark();
   P.win.dispatchEvent(new P.win.KeyboardEvent('keydown', { key: 'z' }));
   ptr('pointerdown', 150, 325); ptr('pointerup', 150, 325);
@@ -274,8 +332,10 @@ function makePhoneWindow(settings) {
   check('after unlock the screen comes back', await waitFor(() => $('lockLayer').classList.contains('hidden') && since(i0, 'mirror').some(m => m.on === true)));
 
   // closing the window stops the screen
+  const mClose = phone.got.length;
   P.listeners['phone:visible'](false);
-  check('hiding the window turns the screen off', await waitFor(() => sent('mirror').some(m => m.on === false)));
+  check('hiding the window turns the screen off', await waitFor(() => phone.got.slice(mClose).some(m => m.t === 'mirror' && m.on === false)));
+  check('closing the window locks the phone again', phone.got.slice(mClose).some(m => m.t === 'mirror' && m.on === false && m.lock === true));
 
   // auto-reconnect with the saved key
   const before = sent('sub').length;

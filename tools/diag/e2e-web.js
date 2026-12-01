@@ -23,7 +23,7 @@ class FakeDC {
     if (this.readyState !== 'open') throw new Error('dc not open');
     let data = d;
     if (typeof d !== 'string') data = d.byteLength !== undefined && d.buffer ? d.buffer.slice(d.byteOffset || 0, (d.byteOffset || 0) + d.byteLength) : d;
-    const p = this.peer; setTimeout(() => p.onmessage && p.onmessage({ data }), 0);
+    const p = this.peer; setTimeout(() => { try { p.onmessage && p.onmessage({ data }); } catch (e) { /* closed test window */ } }, 0);
   }
   close() { this.readyState = 'closed'; }
   addEventListener(t, f) { (this.l[t] = this.l[t] || []).push(f); }
@@ -55,7 +55,7 @@ function makePC(side) {
 
 // ---------------- fake phone (mirrors HostService protocol)
 const PHONE_ID = '555666777', PIN = '135790';
-const phone = { keys: new Map(), got: [], ws: null, pc: null, ctl: null, file: null, peer: null, lastAuthMode: '', qrCodes: new Set(), lastQr: false };
+const phone = { keys: new Map(), got: [], ws: null, pc: null, ctl: null, file: null, peer: null, lastAuthMode: '', qrCodes: new Set(), lastQr: false, lk: { locked: false, secure: true, screenOn: true, boot: false } };
 const SIG_CAND = { candidate: 'candidate:1 1 udp 2122260223 10.0.0.1 5000 typ host', sdpMid: '0', sdpMLineIndex: 0 };
 const wrap = (type, dst, payload) => ({ type: 'CANDIDATE', dst, payload: { type: 'data', connectionId: 'dc_linkdesk', candidate: SIG_CAND, ld: { t: type, p: payload } } });
 function phoneSend(dst, payload) { phone.ws.send(JSON.stringify(wrap('ANSWER', dst, payload))); }
@@ -98,7 +98,7 @@ function startPhone() {
 }
 function onCtl(m) {
   if (m.t === 'sub') {
-    phoneCtl({ t: 'info', os: 'android', name: 'Galaxy Test', w: 1080, h: 2340, bat: 81, notifAccess: true });
+    phoneCtl({ t: 'info', os: 'android', name: 'Galaxy Test', w: 1080, h: 2340, bat: 81, notifAccess: true, unlock: true });
     phoneCtl({ t: 'notif-snapshot', items: [
       { t: 'notif', key: 'k1', pkg: 'com.whatsapp', app: 'WhatsApp', icon: '', title: 'Mom', text: 'Dinner at 8?', time: Date.now() - 60000, call: false, reply: true, actions: [{ i: 0, title: 'Reply', reply: true }, { i: 1, title: 'Mark as read', reply: false }] },
       { t: 'notif', key: 'k2', pkg: 'com.google.android.gm', app: 'Gmail', icon: '', title: 'Invoice', text: 'Your invoice is ready', time: Date.now() - 120000, call: false, reply: false, actions: [] }] });
@@ -106,6 +106,10 @@ function onCtl(m) {
   else if (m.t === 'pair-req') { const key = crypto.randomBytes(32).toString('hex'); phone.keys.set(m.did, key); phoneCtl({ t: 'paired', key, id: PHONE_ID, name: 'Galaxy Test' }); }
   else if (m.t === 'contacts') phoneCtl({ t: 'contacts', q: m.q, items: [{ name: 'Rahul Sharma', number: '+91 98100 11111' }, { name: 'Riya', number: '98111 22222' }] });
   else if (m.t === 'unpair') phone.keys.delete(phone.did);
+  else if (m.t === 'unlock') {
+    if (m.pin === '2468') { phone.lk.locked = false; phoneCtl({ t: 'lock', ...phone.lk }); phoneCtl({ t: 'unlock-result', ok: true }); }
+    else phoneCtl({ t: 'unlock-result', ok: false, why: 'wrong' });
+  }
 }
 
 const fp = { creates: 0, gets: 0, ok: true };
@@ -173,8 +177,18 @@ function makeWebWindow(seed) {
   phone.file.send(JSON.stringify({ t: 'fe', id: 'wf' }));
   check('web: file from phone downloads in browser', await waitFor(() => W.created.includes('download:scan.pdf')));
 
+  // ---- phone lock screen in a browser: unlock box, but never offers to save the PIN
+  phone.lk = { locked: true, secure: true, screenOn: true, boot: false };
+  phoneCtl({ t: 'lock', ...phone.lk });
+  check('web: locked phone shows the unlock box', await waitFor(() => !$('plockLayer').classList.contains('hidden')));
+  check('web: browser never offers to save the phone PIN', $('plRememberRow').classList.contains('hidden'));
+  $('plPin').value = '2468'; $('plForm').dispatchEvent(new W.win.Event('submit', { cancelable: true }));
+  check('web: PIN typed in the browser unlocks the phone', await waitFor(() => $('plockLayer').classList.contains('hidden') && !phone.lk.locked));
+
   // sign out
+  const mOut = phone.got.length;
   $('bHide').click();
+  check('web: signing out locks the phone again', await waitFor(() => phone.got.slice(mOut).some(m => m.t === 'mirror' && m.lock === true)));
   check('web: ✕ signs out back to the start screen', await waitFor(() => !$('pairLayer').classList.contains('hidden')));
 
   // remembered browser

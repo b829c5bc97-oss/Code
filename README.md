@@ -31,6 +31,14 @@ Use your Android phone from your Mac, and your Mac from your phone — from anyw
 - **Touch ID lock:** the Mac app locks on start, when the Mac sleeps or locks, and after idle time (1–60 min). While locked the phone screen is off and notification banners hide the message text. Remembered browsers can use a fingerprint / Windows Hello lock (WebAuthn).
 - **Typing fix:** WhatsApp's grey "Message" hint is no longer treated as text.
 
+## What's new in v4 — use the phone fully while it's away
+
+- **Unlock from the Mac:** when the phone is locked, the phone window asks for the phone's PIN/password and LinkDesk types it on the phone (Pro mode: real key presses; otherwise via Control). The PIN is never stored on the phone. Optionally *Remember on this Mac* — encrypted in the macOS Keychain and only used after Touch ID. Max 3 wrong tries per 30 minutes; a saved PIN that stops working is forgotten, never retried.
+- **After a restart:** LinkDesk now starts at the lock screen (direct boot), so the Mac can type the PIN even before the first unlock. Pro mode comes back by itself if you use the start-on-boot version of Shizuku (thedjchi) with *Start on boot* + *Watchdog*.
+- **Keeps itself alive:** watchdog alarm, and once Pro mode has run LinkDesk grants itself battery exemption, background start, notification access, calls/contacts, screen capture without the prompt, and switches Control back on if Android turns it off.
+- **While you use it:** the phone stays awake; optional dark phone screen (🌙, Pro mode) so people near the phone can't see; the phone locks again when you close the window, lock LinkDesk, sign out of the web page or disconnect (only if LinkDesk unlocked it).
+- Controls: 🔒 locks the phone, 🌙 dark screen (bottom bar).
+
 ## Using it
 
 **Mac → phone:** on the phone open LinkDesk → *Allow control* → *Start sharing*. On the Mac open LinkDesk → *Control your phone* → type the phone's ID and PIN.
@@ -51,6 +59,8 @@ Control channel (`ctl`, JSON): Android host — `tap`, `long`, `swipe{pts,d}`, `
 
 v3 additions — control: `td/tm/tu{x,y}` (finger down / move / up), `scroll{x,y,dx,dy}` (Pro mode), host `info` gains `input2`, `scroll`, `pro`. QR pairing: the Mac/web page listens as `linkdesk-p-<random>` and shows `LINKDESK1:<that id>:<one-time code>:<Mac name>`; the phone sends `ANSWER {k:'scan', id, name}` to it, then the Mac logs in with `mode:'pin'` using the one-time code (valid 2 minutes, used once).
 
+v4 additions — phone → controller `lock{locked,secure,screenOn,boot}` (also in `info`), `unlock-result{ok,why:wrong|too-many|no-control|no-pad|need-pin}`, `dark{on}`; `info` gains `unlock`, `dark`. Controller → phone `unlock{pin}`, `wake`, `dark{on}`, `mirror{on:false,lock:true}` (lock again if LinkDesk unlocked it).
+
 File channel (`file`): `fs{id,name,size,mime}`, binary 16 KB chunks, `fe{id}`; host replies `fd{id,ok,where}`.
 
 v2 additions — auth `mode:'key'` with `did` (denied `why:'unpaired'` if the phone removed that Mac). Control: controller → phone `mirror{on}`, `sub{notif}`, `pair-req{did,name}`, `unpair`, `notif-reply{key,text}`, `notif-action{key,i}`, `notif-open{key}`, `notif-dismiss{key}`, `call-answer`, `call-end`, `dial{number}`, `contacts{q}`, `wa{number,text,send}`, `launch{pkg}`; phone → controller `mirror{state:on|off|asking|denied}`, `paired{key,id,name}`, `notif{…}`, `notif-snapshot{items}`, `notif-removed{key}`, `notif-replied`, `call{state,name}`, `contacts{items}`, `clip-to-mac{s}`. The file channel works both ways. All signalling messages travel inside PeerJS-style `CANDIDATE` messages (field `ld`), because the public server drops anything else.
@@ -64,5 +74,7 @@ v2 additions — auth `mode:'key'` with `did` (denied `why:'unpaired'` if the ph
 - Android may stop sharing if the phone restarts; open LinkDesk and tap *Start sharing* again.
 - The Mac app is signed only for this Mac; after a rebuild, macOS may ask for Screen Recording / Accessibility again.
 - Only the Mac's main display is shared.
-- Pro mode needs Shizuku running. On non-rooted phones Shizuku must be started again after each phone restart (Wireless debugging → Start in the Shizuku app).
+- Pro mode needs Shizuku running. The official Shizuku must be started by hand after a restart; the thedjchi version starts itself once the phone is on Wi-Fi.
+- Nothing can switch on a phone that is fully powered off. After a restart, Android only accepts the PIN (not fingerprint) for the first unlock.
+- Unlocking works with a PIN or password, not a pattern.
 - A browser QR visit without “Remember” lasts for that visit only; if it drops, scan again.

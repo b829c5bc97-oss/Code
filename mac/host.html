@@ -97,6 +97,14 @@
       <label class="switch"><input type="checkbox" id="optClip"><span></span></label>
     </div>
     <div class="perm">
+      <div class="grow"><b>Lock my phone when I close the window</b><div class="muted">If LinkDesk unlocked your phone, it locks it again when you close the phone window, lock LinkDesk or disconnect</div></div>
+      <label class="switch"><input type="checkbox" id="optLockClose"><span></span></label>
+    </div>
+    <div class="perm hidden" id="ppinRow">
+      <div class="grow"><b>Phone PIN saved on this Mac</b><div class="muted">Used to unlock your phone after Touch ID. Stored encrypted in your Mac's Keychain.</div></div>
+      <button id="ppinForget">Forget</button>
+    </div>
+    <div class="perm">
       <div class="grow"><b>Lock with Touch ID</b><div class="muted">Asks for your fingerprint when LinkDesk opens, after the Mac sleeps or locks, and after <select id="lockMin"><option value="1">1</option><option value="5">5</option><option value="10">10</option><option value="30">30</option><option value="60">60</option></select> min idle</div></div>
       <label class="switch"><input type="checkbox" id="optLock"><span></span></label>
     </div>

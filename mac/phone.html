@@ -26,7 +26,13 @@
   #stage{position:relative;flex:1 1 auto;border-radius:30px;overflow:hidden;background:#000;touch-action:none}
   #frame{position:absolute;overflow:hidden}
   #v{position:absolute;pointer-events:none}
-  #nav{height:34px;flex:0 0 34px;display:flex;align-items:center;justify-content:center;gap:34px;-webkit-app-region:drag}
+  #nav{height:34px;flex:0 0 34px;display:flex;align-items:center;justify-content:center;gap:20px;-webkit-app-region:drag}
+  #nav button.small{width:28px;opacity:.75}
+  #nav button.small svg{width:16px;height:16px}
+  #nav button.on{color:var(--accent);opacity:1;background:rgba(80,120,255,.14)}
+  #plockLayer{z-index:6}
+  #plockLayer form{width:100%;margin:6px 0 0}
+  .linkbtn{background:none;color:var(--muted);font-size:12px;margin-top:10px;text-decoration:underline;cursor:pointer}
   #nav button{width:34px;height:26px;border-radius:8px;display:grid;place-items:center;color:#c7cdd9}
   #nav button:hover{background:rgba(255,255,255,.08)}
   #nav svg{width:15px;height:15px}
@@ -155,6 +161,20 @@
       <div class="sub" id="pairFoot" style="margin-top:10px">You only do this once. After that your phone connects by itself.</div>
     </div>
 
+    <!-- the phone itself is locked: type its PIN here -->
+    <div class="layer hidden" id="plockLayer">
+      <div class="lockicon"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg></div>
+      <div class="big" id="plTitle">Your phone is locked</div>
+      <div class="sub" id="plSub">Type your phone's PIN or password — LinkDesk types it on the phone for you.</div>
+      <form id="plForm" autocomplete="off">
+        <input class="field" id="plPin" type="password" placeholder="Phone PIN or password" autocomplete="off" spellcheck="false" maxlength="64">
+        <label class="ck hidden" id="plRememberRow"><input type="checkbox" id="plRemember"> Remember on this Mac (Touch ID protects it)</label>
+        <button class="btn pri" id="plGo" type="submit" style="width:100%">Unlock phone</button>
+      </form>
+      <div class="err" id="plErr"></div>
+      <button class="linkbtn" id="plSkip" type="button">Just show the lock screen</button>
+    </div>
+
     <!-- connecting / offline / asking -->
     <div class="layer hidden" id="stateLayer">
       <div class="spin" id="stateSpin"></div>
@@ -216,9 +236,11 @@
     <button class="btn" id="lockClose" style="margin-top:8px">Close</button>
   </div>
   <div id="nav">
+    <button class="small" id="bPLock" title="Lock the phone"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg></button>
     <button data-key="back" title="Back"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg></button>
     <button data-key="home" title="Home"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><circle cx="12" cy="12" r="6.5"/></svg></button>
     <button data-key="recents" title="Recent apps"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><rect x="6" y="6" width="12" height="12" rx="2.5"/></svg></button>
+    <button class="small" id="bDark" title="Keep the phone's own screen dark while you use it here (Pro mode)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg></button>
   </div>
 </div>
 <textarea id="kbd"></textarea>
@@ -2624,6 +2646,7 @@ if (!ELECTRON) {
     else if (hiddenAt && Date.now() - hiddenAt > 10 * 60000 && store.get('cred', null) && store.get('phone', null)) emit('lock:state', { locked: true });
   });
   document.addEventListener('visibilitychange', () => emit('phone:visible', !document.hidden));
+  window.addEventListener('pagehide', () => { try { if (ctl && ctl.readyState === 'open') ctl.send(JSON.stringify({ t: 'mirror', on: false, lock: true })); } catch (e) {} });
   setTimeout(() => emit('phone:visible', !document.hidden), 0);
 }
 const r4 = n => Math.round(n * 10000) / 10000;
@@ -2700,6 +2723,10 @@ let unseen = 0, callInfo = { state: 'idle', name: '' };
 let sessionCreds = null;              // browser not remembered: reconnect with the PIN for this visit only
 let hostInfo = {}, linkType = '', locked = false, lockPrompted = false, authViaQr = false;
 let qrSig = null, qrTimer = 0;
+let plock = { locked: false, secure: false, screenOn: true, boot: false };
+let plDismissed = false, plBusy = false, plAutoTried = false, plPending = null, plTimer = 0, plSwipeTried = false;
+let darkOn = false;
+const lockOnClose = () => ELECTRON ? S.lockOnClose !== false : true;
 let dataSaver = store.get('dataSaver', false);
 const remember = () => ELECTRON || $('pairRemember').checked;
 
@@ -2728,8 +2755,9 @@ function showLayer(which, title, sub, opts = {}) {
 function refreshScreen() {
   if (!S.phone && !sessionCreds) { showLayer('pair'); return; }
   if (locked) return;
-  if (!live) return;
+  if (!live) { refreshPlock(); return; }
   if (!visible) return;
+  refreshPlock();
   if (mirrorState === 'on' && v.videoWidth) showLayer('none');
   else if (mirrorState === 'asking') showLayer('state', 'Asking your phone…', 'Showing your screen needs a quick OK on the phone. LinkDesk presses it for you if “Let my Mac start screen sharing” is on.', { spin: true });
   else if (mirrorState === 'denied') showLayer('state', 'Screen sharing was not allowed', 'On the phone, open LinkDesk and tap “Share screen now”.', { btn: 'Ask again', onBtn: () => send({ t: 'mirror', on: true }) });
@@ -2898,6 +2926,7 @@ function onCtlOpen() {
   send({ t: 'sub', notif: true });
   send({ t: 'quality', save: dataSaver });
   send({ t: 'mirror', on: visible && !locked });
+  if (visible && !locked && store.get('dark', false)) setTimeout(() => { if (hostInfo.pro) send({ t: 'dark', on: true }); }, 1500);
   if (authMode === 'pin' && !S.phone) {
     if (remember()) send({ t: 'pair-req', did: S.did, name: S.macName });
     else {
@@ -2930,6 +2959,8 @@ function onCtl(e) {
   switch (m.t) {
     case 'info':
       hostInfo = m;
+      if ('locked' in m) onLockState(m);
+      darkOn = !!m.dark; renderDark();
       if (m.w && m.h) { info = { w: m.w, h: m.h }; ld.send('phone:aspect', info); webLayout(); }
       if (m.bat != null) bat = m.bat;
       if (m.name) phoneName = m.name;
@@ -2938,6 +2969,9 @@ function onCtl(e) {
       if (m.notifAccess === false) toast('Tip: turn on Notifications in LinkDesk on the phone to see them here.', 5000);
       break;
     case 'mirror': mirrorState = m.state; refreshScreen(); break;
+    case 'lock': onLockState(m); break;
+    case 'unlock-result': onUnlockResult(m); break;
+    case 'dark': darkOn = !!m.on; renderDark(); break;
     case 'warn': toast(m.s, 4500); break;
     case 'paired':
       S.phone = { id: hostPeer.slice(CFG.prefix.length), name: m.name || phoneName, key: m.key };
@@ -3050,6 +3084,7 @@ $('bPin').onclick = () => { $('bPin').classList.toggle('on'); ld.send('phone:ont
 $('bHide').onclick = () => {
   if (ELECTRON) return ld.send('phone:hide');
   // In a browser the ✕ signs out: forget this browser (if remembered) and disconnect.
+  send({ t: 'mirror', on: false, lock: true });
   if (S.phone) send({ t: 'unpair' });
   setTimeout(async () => { cleanup(); connecting = false; sessionCreds = null; S.phone = null; await ld.invoke('pair:forget'); $('pairPin').value = ''; showLayer('pair'); setStatus('unpaired', 'Signed out'); }, 150);
 };
@@ -3227,6 +3262,81 @@ function onFileMsg(e) {
 }
 ld.on('file:done', d => { if (d.ok) toast('Saved to Downloads/LinkDesk'); if (fch && fch.readyState === 'open') fch.send(JSON.stringify({ t: 'fd', id: d.id, ok: d.ok, where: d.where })); });
 
+/* ---------- the phone's own lock screen: unlock it with its PIN typed here ---------- */
+function plockWanted() { return live && visible && !locked && plock.locked && !plDismissed && (plock.secure || plock.boot || !hostInfo.unlock); }
+function refreshPlock() {
+  const show = plockWanted();
+  $('plockLayer').classList.toggle('hidden', !show);
+  if (!show) return;
+  $('plTitle').textContent = plock.boot ? 'Your phone restarted' : 'Your phone is locked';
+  const canUnlock = hostInfo.unlock !== false;
+  $('plSub').textContent = !canUnlock ? 'Turn on Pro mode or “Control” in LinkDesk on the phone so it can be unlocked from here.'
+    : plock.boot ? 'Type its PIN once to unlock it — after a restart Android needs the PIN, not the fingerprint.'
+    : 'Type your phone’s PIN or password — LinkDesk types it on the phone for you.';
+  $('plForm').classList.toggle('hidden', !canUnlock);
+  $('plRememberRow').classList.toggle('hidden', !ELECTRON);
+  $('plGo').disabled = plBusy; $('plGo').textContent = plBusy ? 'Unlocking…' : 'Unlock phone';
+  if (!plBusy && document.activeElement !== $('plPin') && !document.querySelector('.sheet:not(.hidden)')) setTimeout(() => { try { $('plPin').focus(); } catch (e) {} }, 50);
+}
+function onLockState(m) {
+  const was = plock.locked;
+  plock = { locked: !!m.locked, secure: !!m.secure, screenOn: m.screenOn !== false, boot: !!m.boot };
+  if (!plock.locked) { plDismissed = false; plAutoTried = false; plSwipeTried = false; $('plErr').textContent = ''; if (was) $('plPin').value = ''; }
+  refreshPlock();
+  autoUnlock();
+}
+async function autoUnlock() {
+  if (!live || !visible || locked || !plock.locked || plBusy || plAutoTried || hostInfo.unlock === false) return;
+  if (!plock.secure && !plock.boot) { if (!plSwipeTried) { plSwipeTried = true; doUnlock('', false); } return; } // swipe-only lock
+  if (!ELECTRON) return;
+  plAutoTried = true;
+  let pin = null;
+  try { pin = await ld.invoke('ppin:get'); } catch (e) {}
+  if (pin && plock.locked && !plBusy) doUnlock(pin, true);
+}
+function doUnlock(pin, auto) {
+  plBusy = true; plPending = { pin, auto, save: !auto && ELECTRON && $('plRemember').checked };
+  $('plErr').textContent = '';
+  send({ t: 'unlock', pin });
+  clearTimeout(plTimer);
+  plTimer = setTimeout(() => { if (plBusy) { plBusy = false; $('plErr').textContent = 'The phone didn’t answer. Try again.'; refreshPlock(); } }, 20000);
+  refreshPlock();
+}
+function onUnlockResult(m) {
+  clearTimeout(plTimer);
+  const p = plPending || {}; plPending = null; plBusy = false;
+  if (m.ok) {
+    if (p.save && p.pin) ld.invoke('ppin:set', p.pin);
+    $('plPin').value = ''; $('plErr').textContent = '';
+    plock.locked = false; plock.boot = false;
+    toast('Phone unlocked ✓');
+  } else {
+    const msg = {
+      wrong: p.auto ? 'The saved PIN didn’t work, so it was forgotten. Type it again.' : 'That didn’t unlock it. Check the PIN and try again.',
+      'too-many': 'Too many wrong tries. To keep your phone safe, wait 30 minutes or unlock it on the phone.',
+      'no-control': 'Turn on Pro mode or “Control” in LinkDesk on the phone first.',
+      'no-pad': 'Couldn’t find the PIN pad on the phone. Try again, or tap “Just show the lock screen” and type it there.',
+      'need-pin': 'Type the PIN.', bad: 'That PIN has characters the phone can’t type.'
+    }[m.why] || 'Couldn’t unlock the phone.';
+    if (m.why === 'wrong' && p.auto) ld.invoke('ppin:set', null);
+    $('plErr').textContent = msg; plDismissed = false;
+    if (m.why !== 'wrong' || p.auto) {} else $('plPin').select();
+  }
+  refreshPlock();
+}
+$('plForm').addEventListener('submit', e => {
+  e.preventDefault();
+  if (plBusy) return;
+  const pin = $('plPin').value;
+  if (!pin && plock.secure) { $('plErr').textContent = 'Type the PIN.'; return; }
+  doUnlock(pin, false);
+});
+$('plSkip').onclick = () => { plDismissed = true; refreshPlock(); refreshScreen(); };
+$('bPLock').onclick = () => { send({ t: 'key', k: 'lock' }); toast('Phone locked'); };
+function renderDark() { $('bDark').classList.toggle('hidden', !hostInfo.pro); $('bDark').classList.toggle('on', darkOn); }
+$('bDark').onclick = () => { const on = !darkOn; store.set('dark', on); send({ t: 'dark', on }); toast(on ? 'Phone screen stays dark while you use it here' : 'Phone screen back on'); };
+renderDark();
+
 /* ---------- QR pairing: show a code, the phone scans it and tells us who it is ---------- */
 function stopQr() { clearTimeout(qrTimer); if (qrSig) { qrSig.close(); qrSig = null; } }
 async function startQr() {
@@ -3261,7 +3371,7 @@ async function startQr() {
 function applyLock(v) {
   locked = !!v;
   $('lockLayer').classList.toggle('hidden', !locked);
-  if (locked) { closeSheets(); lockPrompted = false; if (live) send({ t: 'mirror', on: false }); }
+  if (locked) { closeSheets(); lockPrompted = false; if (live) send({ t: 'mirror', on: false, lock: true }); $('plPin').value = ''; }
   else { if (live) send({ t: 'mirror', on: visible }); refreshScreen(); }
 }
 async function unlock() {
@@ -3276,12 +3386,13 @@ $('fpNo').onclick = () => $('fpOffer').classList.add('hidden');
 $('fpYes').onclick = async () => { $('fpOffer').classList.add('hidden'); const ok = await ld.invoke('lock:setup'); toast(ok ? 'Fingerprint lock is on ✓' : 'Fingerprint lock isn’t available in this browser'); };
 function offerFingerprint() { if (!ELECTRON && window.PublicKeyCredential && !store.get('cred')) $('fpOffer').classList.remove('hidden'); }
 ld.on('lock:state', st => applyLock(st && st.locked));
+ld.on('settings:changed', p => { if (p && typeof p.lockOnClose === 'boolean') S.lockOnClose = p.lockOnClose; });
 
 /* ---------- messages from the Mac app ---------- */
 ld.on('phone:visible', vis => {
   visible = !!vis;
   if (visible && locked && !lockPrompted) { lockPrompted = true; setTimeout(unlock, 150); }
-  if (live) { send({ t: 'mirror', on: visible && !locked }); refreshScreen(); }
+  if (live) { send({ t: 'mirror', on: visible && !locked, lock: !visible && ELECTRON && lockOnClose() }); refreshScreen(); if (visible) autoUnlock(); }
   else if (visible && (S.phone || sessionCreds)) { retryDelay = 3000; tryLink(); if (!connecting) showLayer('state', 'Connecting…', '', { spin: true }); }
   if (!S.phone && !sessionCreds) showLayer('pair');
 });

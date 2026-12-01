@@ -191,13 +191,13 @@ class ShellService() : IShellService.Stub() {
                 val dc = loadDisplayControl()
                 val ids = dc.getMethod("getPhysicalDisplayIds").invoke(null) as LongArray
                 val get = dc.getMethod("getPhysicalDisplayToken", Long::class.javaPrimitiveType)
-                return ids.mapNotNull { get.invoke(null, it) as? IBinder }
+                return ids.toList().mapNotNull { get.invoke(null, it) as? IBinder }
             } catch (t: Throwable) { Log.w(TAG, "shell: DisplayControl", t) }
         }
         try {
             val ids = sc.getMethod("getPhysicalDisplayIds").invoke(null) as LongArray
             val get = sc.getMethod("getPhysicalDisplayToken", Long::class.javaPrimitiveType)
-            return ids.mapNotNull { get.invoke(null, it) as? IBinder }
+            return ids.toList().mapNotNull { get.invoke(null, it) as? IBinder }
         } catch (_: Throwable) {}
         try { return listOfNotNull(sc.getMethod("getInternalDisplayToken").invoke(null) as? IBinder) } catch (_: Throwable) {}
         return try { listOfNotNull(sc.getMethod("getBuiltInDisplay", Int::class.javaPrimitiveType).invoke(null, 0) as? IBinder) } catch (_: Throwable) { emptyList() }

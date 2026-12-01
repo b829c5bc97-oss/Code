@@ -6,7 +6,7 @@
 
 const {
   app, BrowserWindow, Tray, Menu, nativeImage, ipcMain, desktopCapturer, session, screen,
-  powerSaveBlocker, clipboard, shell, systemPreferences, Notification, globalShortcut, powerMonitor
+  powerSaveBlocker, clipboard, shell, systemPreferences, Notification, globalShortcut, powerMonitor, safeStorage
 } = require('electron');
 const path = require('path');
 const fs = require('fs');
@@ -62,6 +62,8 @@ function loadSettings() {
   if (typeof s.clipSync !== 'boolean') s.clipSync = true;
   if (typeof s.notifs !== 'boolean') s.notifs = true;
   if (typeof s.lock !== 'boolean') s.lock = true;
+  if (typeof s.lockOnClose !== 'boolean') s.lockOnClose = true;
+  if (typeof s.phonePin !== 'string') s.phonePin = '';
   if (![1, 5, 10, 30, 60].includes(s.lockMin)) s.lockMin = 10;
   settings = s;
   saveSettings();
@@ -262,19 +264,25 @@ async function unlockApp() {
 
 // ------------------------------------------------------------------ IPC
 
-ipcMain.handle('settings:get', () => ({ ...settings, version: app.getVersion() }));
+// What the windows may see of the settings (never the encrypted phone PIN itself).
+const publicSettings = () => { const { phonePin, ...rest } = settings; return { ...rest, hasPhonePin: !!phonePin, version: app.getVersion() }; };
+ipcMain.handle('settings:get', () => publicSettings());
 ipcMain.handle('lock:get', () => ({ locked: !!(settings.lock && locked), enabled: settings.lock, minutes: settings.lockMin, touchId: (() => { try { return systemPreferences.canPromptTouchID(); } catch (e) { return false; } })() }));
 ipcMain.handle('lock:unlock', () => unlockApp());
 ipcMain.on('lock:now', () => { if (settings.lock) { locked = false; lockNow(); } });
 
 ipcMain.handle('settings:set', (_e, patch) => {
-  if (!patch || typeof patch !== 'object') return settings;
+  if (!patch || typeof patch !== 'object') return publicSettings();
   if (typeof patch.pin === 'string' && patch.pin.trim().length >= 6) settings.pin = patch.pin.trim().slice(0, 64);
   if (typeof patch.name === 'string' && patch.name.trim()) settings.name = patch.name.trim().slice(0, 60);
   if (typeof patch.keepAwake === 'boolean') settings.keepAwake = patch.keepAwake;
   if (typeof patch.openAtLogin === 'boolean') settings.openAtLogin = patch.openAtLogin;
   if (typeof patch.clipSync === 'boolean') settings.clipSync = patch.clipSync;
   if (typeof patch.notifs === 'boolean') settings.notifs = patch.notifs;
+  if (typeof patch.lockOnClose === 'boolean') {
+    settings.lockOnClose = patch.lockOnClose;
+    if (phoneWin && !phoneWin.isDestroyed()) phoneWin.webContents.send('settings:changed', { lockOnClose: settings.lockOnClose });
+  }
   if (typeof patch.lockMin === 'number' && [1, 5, 10, 30, 60].includes(patch.lockMin)) settings.lockMin = patch.lockMin;
   if (typeof patch.lock === 'boolean') {
     settings.lock = patch.lock;
@@ -292,11 +300,28 @@ ipcMain.handle('settings:set', (_e, patch) => {
   applyLoginItem();
   updateTray();
   if (phoneWin && !phoneWin.isDestroyed()) phoneWin.webContents.send('phone:cmd', 'settings');
-  return { ...settings, version: app.getVersion() };
+  return publicSettings();
 });
 
 // --- phone window
-const phoneInfo = () => ({ phone: settings.phone, did: settings.deviceId, macName: settings.name, clipSync: settings.clipSync, notifs: settings.notifs });
+const phoneInfo = () => ({ phone: settings.phone, did: settings.deviceId, macName: settings.name, clipSync: settings.clipSync, notifs: settings.notifs, lockOnClose: settings.lockOnClose });
+
+// The phone's PIN, if the user chose "Remember on this Mac": encrypted with the macOS Keychain and
+// only handed to the phone window after Touch ID has unlocked LinkDesk.
+ipcMain.handle('ppin:has', () => !!settings.phonePin);
+ipcMain.handle('ppin:get', () => {
+  if (!settings.phonePin || (settings.lock && locked)) return null;
+  try { return safeStorage.isEncryptionAvailable() ? safeStorage.decryptString(Buffer.from(settings.phonePin, 'base64')) : null; } catch (e) { return null; }
+});
+ipcMain.handle('ppin:set', (_e, pin) => {
+  if (typeof pin === 'string' && pin.length > 0 && pin.length <= 64) {
+    if (settings.lock && locked) return false;
+    try { if (!safeStorage.isEncryptionAvailable()) return false; settings.phonePin = safeStorage.encryptString(pin).toString('base64'); } catch (e) { return false; }
+  } else settings.phonePin = '';
+  saveSettings();
+  if (hostWin && !hostWin.isDestroyed()) hostWin.webContents.send('ppin:changed', !!settings.phonePin);
+  return true;
+});
 ipcMain.handle('pair:get', () => phoneInfo());
 ipcMain.handle('pair:save', (_e, p) => {
   if (!p || !/^\d{9}$/.test(String(p.id)) || typeof p.key !== 'string' || p.key.length < 16) return false;
@@ -308,6 +333,7 @@ ipcMain.handle('pair:save', (_e, p) => {
 });
 ipcMain.handle('pair:forget', () => {
   settings.phone = null;
+  settings.phonePin = '';
   saveSettings();
   updateTray();
   if (hostWin && !hostWin.isDestroyed()) hostWin.webContents.send('phone-status', { state: 'unpaired', paired: false });

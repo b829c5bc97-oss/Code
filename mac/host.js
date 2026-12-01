@@ -309,6 +309,12 @@ async function init() {
   $('phOpen').onclick = () => ld.send('open-phone');
   $('phForget').onclick = () => { if (confirmForget()) ld.send('phone:forget'); };
   ld.on('phone-status', renderPhone);
+  $('optLockClose').checked = S.lockOnClose !== false;
+  $('optLockClose').onchange = async e => { S = await ld.invoke('settings:set', { lockOnClose: e.target.checked }); };
+  const showPpin = has => $('ppinRow').classList.toggle('hidden', !has);
+  showPpin(!!S.hasPhonePin);
+  ld.on('ppin:changed', showPpin);
+  $('ppinForget').onclick = async () => { await ld.invoke('ppin:set', null); showPpin(false); toast('Phone PIN forgotten'); };
   $('optLock').checked = S.lock !== false;
   $('lockMin').value = String(S.lockMin || 10);
   $('optLock').onchange = async e => { S = await ld.invoke('settings:set', { lock: e.target.checked }); };
