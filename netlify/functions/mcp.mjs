@@ -98,7 +98,7 @@ async function rpc(msg, ctx) {
         protocolVersion: PROTOCOLS.includes(asked) ? asked : PROTOCOLS[1],
         capabilities: { tools: { listChanged: false } },
         serverInfo: { name: "social-hq", title: "Social HQ", version: "1.0.0" },
-        instructions: "Social HQ is Pratham's own social media scheduler. All times are India time (IST). Use list_accounts first to get account ids, best_times to pick good slots, and confirm with Pratham before scheduling or deleting posts.",
+        instructions: "Social HQ is Pratham's own social media scheduler and cold email tool. All times are India time (IST). Use list_accounts first to get account ids, best_times to pick good slots, and confirm with Pratham before scheduling or deleting posts. Email outreach tools start with email_: check email_overview first; get Pratham's OK before starting a campaign or sending a reply.",
       });
     }
     case "ping":

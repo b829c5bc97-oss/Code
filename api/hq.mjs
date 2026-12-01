@@ -7,6 +7,7 @@ import { handle as apiHandle } from "../netlify/functions/api.mjs";
 import { handle as mcpHandle } from "../netlify/functions/mcp.mjs";
 import { runScheduler, publishPost, collectInsights, runWatchdog } from "../netlify/lib/jobs.mjs";
 import { runAutoReplies } from "../netlify/lib/autoreply.mjs";
+import { runOutreach } from "../netlify/lib/outreach/engine.mjs";
 import { safeEqual, internalSecret } from "../netlify/lib/crypto.mjs";
 import { env } from "../netlify/lib/util.mjs";
 import { loadSecrets } from "../netlify/lib/secrets.mjs";
@@ -42,7 +43,9 @@ async function internal(req, path) {
     if (!secret || !safeEqual(req.headers.get("x-cron-secret"), secret)) return ok({ error: "no" }, 403);
     const job = path.split("/").pop();
     const work = {
-      scheduler: () => runScheduler(site),
+      // The email timer rides on the 5-minute posting timer; each runs on its own so one can't stop the other.
+      scheduler: () => Promise.all([runScheduler(site), runOutreach(site).catch((e) => console.error("Email timer error", e))]),
+      email: () => runOutreach(site),
       autoreply: () => runAutoReplies(),
       insights: () => collectInsights({}),
       watchdog: () => runWatchdog(site),

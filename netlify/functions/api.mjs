@@ -24,6 +24,7 @@ import { vapidKeys, addSubscription, removeSubscription, listSubscriptions } fro
 import { countVotes, savedVotes } from "../lib/votes.mjs";
 import { doorKey, rotateDoorKey, checkDoor, addToInbox, listInbox, removeFromInbox, importFromLink } from "../lib/door.mjs";
 import { checkLogins } from "../lib/logincheck.mjs";
+import { outreachRoutes } from "../lib/outreach/routes.mjs";
 
 function siteUrl(req, context) {
   return (env("URL") || context?.site?.url || new URL(req.url).origin).replace(/\/$/, "");
@@ -729,6 +730,9 @@ route("POST", "/api/insights/refresh", async ({ req, context, url }) => {
   });
   return json({ started: res.status === 202 || res.ok });
 });
+
+// ---------- Email outreach ----------
+outreachRoutes(route, { siteUrl });
 
 export async function handle(req, context) {
   const url = new URL(req.url);

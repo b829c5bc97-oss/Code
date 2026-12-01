@@ -11,6 +11,7 @@ import { logEvent } from "./audit.mjs";
 import { countVotes, getLatestMediaId } from "./votes.mjs";
 import { timingOf } from "./posts.mjs";
 import { listInbox, addToInbox, importFromLink, mediaForIds, doorKey, removeFromInbox } from "./door.mjs";
+import { OUT_TOOLS, callOutTool } from "./outreach/mcp.mjs";
 
 const MAX_IMPORT = 80 * 1024 * 1024;
 
@@ -373,6 +374,10 @@ export async function callTool(name, args = {}, { req, grant } = {}) {
       };
     }
     default:
+      if (name.startsWith("email_")) return await callOutTool(name, args);
       throw new HttpError(404, `Unknown tool ${name}`);
   }
 }
+
+// Email outreach tools (cold email from Pratham's Gmail inboxes).
+TOOLS.push(...OUT_TOOLS);

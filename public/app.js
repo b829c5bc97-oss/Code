@@ -1,6 +1,8 @@
 // Social HQ — the app in your browser. Plain JavaScript, no build step.
 // All times are shown in India time (Asia/Kolkata).
 
+import { emailScreens } from "./outreach.js?v=20261201a";
+
 const TZ = "Asia/Kolkata";
 const IST_MIN = 330;
 const PLATFORM = {
@@ -122,6 +124,7 @@ const ICON = {
   users: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><circle cx="17" cy="9" r="2.5"/><path d="M16 14.2a5 5 0 0 1 5.5 5.8"/>',
   chat: '<path d="M21 12a8 8 0 0 1-11.6 7.1L4 20.5l1.4-4.6A8 8 0 1 1 21 12z"/>',
   alert: '<circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16.5v.01"/>',
+  mail: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3.5 6.5 8.5 6.5 8.5-6.5"/>',
 };
 function icon(name, size = 18, stroke = 2) {
   return `<svg aria-hidden="true" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${stroke}" stroke-linecap="round" stroke-linejoin="round">${ICON[name]}</svg>`;
@@ -176,6 +179,7 @@ const NAV = [
   ["/plan", "Plan", "cal"],
   ["/create", "Create post", "plus"],
   ["/inbox", "Comments", "chat"],
+  ["/email", "Email", "mail"],
   ["/accounts", "Accounts", "link"],
   ["/insights", "Insights", "chart"],
   ["/competitors", "Competitors", "users"],
@@ -271,9 +275,9 @@ async function render() {
     }
   }
   const { path, q } = parseHash();
-  const screens = { "/overview": screenOverview, "/plan": screenPlan, "/create": screenCreate, "/accounts": screenAccounts, "/account": screenAccount, "/inbox": screenInbox, "/autoreplies": screenAutoReplies, "/competitors": screenCompetitors, "/insights": screenInsights, "/settings": screenSettings };
+  const screens = { "/overview": screenOverview, "/plan": screenPlan, "/create": screenCreate, "/accounts": screenAccounts, "/account": screenAccount, "/inbox": screenInbox, "/autoreplies": screenAutoReplies, "/competitors": screenCompetitors, "/insights": screenInsights, "/settings": screenSettings, ...emailScreens({ api, esc, main, toast, go, render, $, $$, num, ago, whenText }) };
   const fn = screens[path] || screenOverview;
-  shell(path === "/account" ? "/accounts" : path === "/autoreplies" ? "/inbox" : screens[path] ? path : "/overview");
+  shell(path === "/account" ? "/accounts" : path === "/autoreplies" ? "/inbox" : path.startsWith("/email") ? "/email" : screens[path] ? path : "/overview");
   try {
     await fn(q);
   } catch (e) {

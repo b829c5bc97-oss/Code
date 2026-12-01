@@ -140,7 +140,7 @@ p { margin: 0; }
 
 /* Forms */
 label.f { display: flex; flex-direction: column; gap: 6px; font-size: 12px; font-weight: 700; color: var(--ink-2); }
-input[type=text], input[type=password], input[type=number], input[type=date], input[type=time], input[type=url], input[type=email], select, textarea {
+input[type=text], input:not([type]), input[type=password], input[type=number], input[type=date], input[type=time], input[type=url], input[type=email], select, textarea {
   min-height: 44px; border: 1px solid #D9DCE3; border-radius: 10px; padding: 0 12px; font-size: 14px; background: #fff; width: 100%;
 }
 textarea { padding: 12px 14px; line-height: 1.5; resize: vertical; min-height: 140px; }
