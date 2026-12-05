@@ -97,7 +97,7 @@ const POST_FIELDS = {
   cover_at_sec: { type: "number", description: "Use the video frame at this many seconds as the Reel/YouTube cover." },
   cover_media_id: { type: "string", description: "Media id of an uploaded photo to use as the cover." },
   also_story: { type: "boolean", description: "Also share the same photo/video (first one of a carousel) to the Instagram and Facebook Page Story." },
-  media_urls: { type: "array", items: { type: "string" }, description: "Links to photos/videos to attach, in order: any public https link (raw.githubusercontent.com links work), Google Drive share links ('Anyone with the link') or Dropbox links. Up to 500 MB each. Instagram photos must be JPEG. Claude's own computers (the chat workspace and the shell on Pratham's Mac) can't open Social HQ's web address: Claude's network rules block it, so never try uploading to Social HQ directly. Put the file where Social HQ can fetch it and pass the link: push it to a public GitHub repo and use its raw.githubusercontent.com link (GitHub is reachable from the workspace; stage a Mac file into the workspace first), or upload it to Google Drive with 'Anyone with the link' sharing." },
+  media_urls: { type: "array", items: { type: "string" }, description: "Links to photos/videos to attach, in order: any public https link (raw.githubusercontent.com links work), Google Drive share links ('Anyone with the link') or Dropbox links. Up to 500 MB each. Instagram photos must be JPEG. To send a file from your workspace, call inbox_files and follow its how_to_send_from_a_script steps (upload straight into the Social HQ Inbox, then use the media id); a file on Pratham's Mac: stage it into the workspace first. Pratham allowed Social HQ's address in Claude's settings on 6 Dec 2026, so chats started after that can reach it. If the address still answers 403 (blocked), pass a link instead: push the file to a public GitHub repo and use its raw.githubusercontent.com link, or Google Drive with 'Anyone with the link' sharing." },
   media_ids: { type: "array", items: { type: "string" }, description: "Ids of files already in Social HQ — from inbox_files (files sent through the private upload door), import_link, or get_post." },
   when: { type: "string", description: "When to post: \"YYYY-MM-DD HH:mm\" in India time (IST). Leave empty to save as a draft. Use best_times to pick a good slot." },
   note: { type: "string", description: "Private note shown in Social HQ." },
@@ -189,7 +189,7 @@ export const TOOLS = [
   },
   {
     name: "import_link",
-    description: "Download a finished photo or video into the Social HQ Inbox from a link: Google Drive share link (sharing 'Anyone with the link'), Dropbox link, a raw.githubusercontent.com link, or any public https link. Up to 500 MB. Returns the media id for create_post. Claude's own computers (the chat workspace and the shell on Pratham's Mac) can't open Social HQ's web address: Claude's network rules block it, so never try uploading to Social HQ directly. Put the file where Social HQ can fetch it and pass the link: push it to a public GitHub repo and use its raw.githubusercontent.com link (GitHub is reachable from the workspace; stage a Mac file into the workspace first), or upload it to Google Drive with 'Anyone with the link' sharing.",
+    description: "Download a finished photo or video into the Social HQ Inbox from a link: Google Drive share link (sharing 'Anyone with the link'), Dropbox link, a raw.githubusercontent.com link, or any public https link. Up to 500 MB. Returns the media id for create_post. To send a file from your workspace, call inbox_files and follow its how_to_send_from_a_script steps (upload straight into the Social HQ Inbox, then use the media id); a file on Pratham's Mac: stage it into the workspace first. Pratham allowed Social HQ's address in Claude's settings on 6 Dec 2026, so chats started after that can reach it. If the address still answers 403 (blocked), pass a link instead: push the file to a public GitHub repo and use its raw.githubusercontent.com link, or Google Drive with 'Anyone with the link' sharing.",
     inputSchema: { type: "object", properties: { url: { type: "string" }, name: { type: "string", description: "File name to show (optional)." }, caption: { type: "string", description: "Caption or note to keep with the file (optional)." } }, required: ["url"] },
   },
   {
@@ -322,7 +322,7 @@ export async function callTool(name, args = {}, { req, grant } = {}) {
     case "inbox_files": {
       const files = await listInbox();
       const key = await doorKey();
-      const site = (process.env.URL || "").replace(/\/$/, "");
+      const site = (process.env.URL || (req ? new URL(req.url).origin : "")).replace(/\/$/, "");
       return {
         files: files.map((f) => ({ media_id: f.id, name: f.name, kind: f.kind, size_mb: Math.round((f.size / 1048576) * 10) / 10, sent: ist(f.at), caption: f.caption || undefined, note: f.note || undefined })),
         upload_page: site ? `${site}/upload.html#k=${key}` : undefined,
